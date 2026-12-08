@@ -187,9 +187,10 @@ print(json.dumps(items[:40], ensure_ascii=False))
 
 **过滤规则**（按优先级）：
 1. 只要 `text` 非空的节点
-2. 丢掉状态栏区域（`y < 120`）
+2. 丢掉状态栏区域（如 `y2 <= real_h * 0.045`）
 3. 丢掉 `bounds` 面积为 0 的空容器
-4. 丢掉 base64 / 超长文本（截断到 40 字符）
+4. 折叠 base64 / 超长文本（如含 `iVBOR` 或 `==` 且长度 > 60 替换成 `<base64_img>`，其余截断到 40 字符）
+5. 按 `(y1, x1)` 从上到下、从左到右排序输出
 
 > `/v1/ui/dump` 返回的是 **JSON 树**（不是 XML），结构是
 > `{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`。
@@ -278,11 +279,11 @@ class Phone:
         return False
 
     def hide_keyboard(self):
-        """收软键盘：点空白区，不要按 Back（Back 会退页面）"""
+        """收软键盘：优先点安全空白区；若要发 Back 必须先确认输入法确实弹出（见下方 Phone.dismiss_kb）"""
         self._call('/v1/screen/tap', {'x': 640, 'y': 400})
 
     def input_at(self, x, y, text):
-        """点输入框 → 填字 → 回读确认"""
+        """最小输入原语；正式填表请用「配方 3」（含点后二次 dump 重定位与回读校验）"""
         self._call('/v1/screen/tap', {'x': x, 'y': y})
         time.sleep(1.2)          # 等键盘弹起
         self._call('/v1/screen/text', {'text': text})
@@ -496,10 +497,11 @@ SKIP_BUNDLES = {'com.ohos.sceneboard', 'com.huawei.hms.floatingnavigation',
                 'com.bytedance.hm.doubaoime'}
 
 class Phone:
-    def __init__(self, base, token, real_w=1280):
+    def __init__(self, base, token, real_w=1280, real_h=2800):
         self.base = base
         self.token = token
         self.real_w = real_w
+        self.real_h = real_h
 
     # ── 通道 ──────────────────────────────────────────────
     def _call(self, path, body=None, timeout=None):
@@ -552,6 +554,7 @@ class Phone:
         except Exception:
             return []
         out = []
+        status_y = int(self.real_h * 0.045)
         def walk(n):
             a = n.get('attributes', {})
             if bundle and a.get('bundleName') != bundle:
@@ -564,13 +567,15 @@ class Phone:
                 m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', b)
                 if m:
                     x1, y1, x2, y2 = map(int, m.groups())
-                    if (x2 - x1) > 0 and (y2 - y1) > 0:
-                        out.append({'text': t[:40], 'x': (x1 + x2) // 2,
-                                    'y': (y1 + y2) // 2,
+                    if (x2 - x1) > 0 and (y2 - y1) > 0 and y2 > status_y:
+                        clean = '<base64_img>' if (len(t) > 60 and ('iVBOR' in t or '==' in t)) else t[:40]
+                        out.append({'text': clean, 'type': a.get('type', ''),
+                                    'x': (x1 + x2) // 2, 'y': (y1 + y2) // 2,
                                     'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
             for c in n.get('children') or []:
                 walk(c)
         walk(tree)
+        out.sort(key=lambda it: (it['y1'], it['x1']))
         return out
 
     # ── 操作 ──────────────────────────────────────────────
@@ -613,6 +618,20 @@ class Phone:
     def shot_to_real(self, x, y, shot_w):
         s = self.real_w / shot_w
         return int(x * s), int(y * s)
+
+    def has_keyboard(self):
+        """检查下半屏是否真的渲染出了软键盘按键（不只看 bundleName，避免误判后台输入法窗口）"""
+        kb_y = int(self.real_h * 0.55)
+        bottom_texts = {it['text'] for it in self.ui() if it['y'] > kb_y}
+        return bool({'换行', '点击说话'} & bottom_texts) or {'Q', 'W'}.issubset(bottom_texts)
+
+    def dismiss_kb(self):
+        """确认键盘真的弹出后才发 Back 收起，避免无键盘时误返回上一页"""
+        if self.has_keyboard():
+            self.key('Back')
+            time.sleep(0.5)
+            return True
+        return False
 
     # ── 组合 ──────────────────────────────────────────────
     def dismiss_blockers(self, bundle=None, rounds=3):
@@ -693,33 +712,62 @@ ok, why = safe_tap(phone, 'WLAN', 'WLAN', bundle='com.huawei.hmos.settings')
 print(ok, why)
 ```
 
-### 配方 3：在输入框里填文字并回读验证
+### 配方 3：在输入框里填文字并回读验证（含键盘顶飞重定位）
 
 ```python
-def fill_input(phone, placeholder_or_label, text, bundle=None):
-    """找到输入框 → 点它 → 输入 → 回读确认"""
-    items = phone.ui(bundle)
-    target = None
-    for it in items:
-        if placeholder_or_label in it['text']:
-            target = it
-            break
-    if not target:
-        return False, '找不到输入框'
-
-    phone.tap(target['x'], target['y'])
-    time.sleep(1.2)                     # 等键盘弹出
-
-    # 输入框可能被键盘顶出可视区，检查一下
-    if target['y'] > 2200:
-        return False, '输入框在键盘区，需要先滚动'
-
-    phone.input_text(text)
-    time.sleep(0.5)
-
-    # 回读
+def _find_input(phone, hint, bundle=None, max_y=None):
     for it in phone.ui(bundle):
-        if text in it['text']:
+        if max_y is not None and it['y'] > max_y:
+            continue
+        if hint in it['text'] or ('TextInput' in it['type'] and not it['text']):
+            return it
+    return None
+
+def fill_input(phone, placeholder_or_label, text, bundle=None, retries=2):
+    """找框(防贴边) → 点框唤键盘 → 二次 dump 重定位 → 上半区避让滑动 → 输入 → 收焦点回读"""
+    W, H = phone.real_w, phone.real_h
+    upper_y = int(H * 0.55)
+
+    for _ in range(retries):
+        target = _find_input(phone, placeholder_or_label, bundle)
+        if not target:
+            return False, '找不到输入框'
+
+        # 横向贴边被截断时，先滑回屏幕中央再重找
+        if target['x1'] > int(W * 0.85) or target['x2'] < int(W * 0.15):
+            x_from = int(W * 0.8) if target['x1'] > int(W * 0.85) else int(W * 0.2)
+            x_to = int(W * 0.3) if target['x1'] > int(W * 0.85) else int(W * 0.7)
+            phone._call('/v1/screen/swipe',
+                        {'x1': x_from, 'y1': target['y'], 'x2': x_to, 'y2': target['y'], 'duration': 300})
+            time.sleep(0.6)
+            target = _find_input(phone, placeholder_or_label, bundle) or target
+
+        # 1) 先点唤起键盘；绝对不要直接用点击前的旧坐标输字（布局会被顶起）
+        phone.tap(target['x'], target['y'])
+        time.sleep(0.9)
+
+        # 2) 二次 dump，只在上半区重新定位；若被键盘挡住，仅在上半区小幅上滑露出
+        box = _find_input(phone, placeholder_or_label, bundle, max_y=upper_y)
+        if not box:
+            phone._call('/v1/screen/swipe',
+                        {'x1': W // 2, 'y1': int(H * 0.45), 'x2': W // 2, 'y2': int(H * 0.25), 'duration': 300})
+            time.sleep(0.6)
+            box = _find_input(phone, placeholder_or_label, bundle, max_y=upper_y)
+        if not box:
+            continue
+
+        phone.tap(box['x'], box['y'])
+        time.sleep(0.3)
+        phone.input_text(text)
+        time.sleep(0.5)
+
+        # 3) 收起键盘/焦点（先检测键盘再 Back，失败则点顶部安全空白区），防止遮挡下方提交按钮
+        if not phone.dismiss_kb():
+            phone.tap(W // 2, int(H * 0.08))
+            time.sleep(0.4)
+
+        # 4) 回读校验
+        if any(text in it['text'] for it in phone.ui(bundle)):
             return True, '回读成功'
     return False, '回读失败，文字可能没进到框里'
 
@@ -778,7 +826,9 @@ if not is_screen_on(phone):
 > 截屏返回的是 **JPEG**（`FFD8FF` 开头），不是 PNG。
 > 存盘时扩展名用 `.jpg`，否则部分看图工具会报格式错误。
 
-### 配方 6：批量操作时保持网关健康
+### 配方 6：批量操作时保持网关健康（单回合批处理连招）
+
+确定性的连续动作（如「填字 → 收键盘 → 下滑 → 点提交 → 打印新界面」）应放进**同一次 Python 脚本调用**里跑完，减少模型来回思考耗时；同时每步之间通过 `SafeBatcher` 留 `0.5~1.0s` 节奏，避免把星枢单通道队列打满：
 
 ```python
 import random, time
@@ -1077,6 +1127,9 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 21 | **`text` 为目标却点了父容器** | 很多自定义控件的 `text` 在子节点、可点区域在父节点。**点不中时试试点 bounds 面积更大的祖先** |
 | 22 | **`/v1/app/start` 后立刻 dump 拿不到新界面** | 首帧未渲染完。要轮询 `fg()` 直到目标 bundle 出现，再 `sleep(0.8)` 等布局稳定 |
 | 23 | **`code:0` 但 `out` 为空被误判失败** | `shell` 里 `mkdir`、`rm` 这类成功但无输出的命令就是这样。**只看 `code !== 0` 才算失败** |
+| 24 | **点输入框后直接输文字，结果输空或输错框** | 弹出软键盘会顶起并重排页面，点击前的旧坐标作废。**必须点框后重新 `ui()` 在上半区定位，再 `input_text` 并回读验证**（见配方 3） |
+| 25 | **软键盘挡住底部提交按钮** | 提交前先调用 `dismiss_kb()` 探测是否仍在输入态（底部出现输入法键位再发 `Back`），**不要无条件发 `Back`**，否则无键盘时会误退上一页 |
+| 26 | **窄标签 / 贴边控件总点不中** | 如单选框 `"A."` 太窄可向右偏移点击正文区（如 `x2 + int(real_w * 0.15)`）；控件贴左右边缘被截断时先横向滑回屏幕中央再点 |
 
 ---
 
