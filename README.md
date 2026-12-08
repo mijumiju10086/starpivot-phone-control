@@ -1,2 +1,59 @@
 # starpivot-phone-control
-AI skill for controlling HarmonyOS phones through StarPivot (星枢) HTTP gateway. 45 endpoints for screenshot, tap, swipe, input, UI dump, process/app/file/network management.
+
+给 AI 用的技能：通过 StarPivot（星枢）的 HTTP 网关操控 HarmonyOS 手机。
+
+40+ 个接口覆盖截屏、点击、滑动、输入、UI 树、进程 / 应用 / 文件 / 网络管理。
+执行身份是 `uid=2000(shell)`，不是 root。
+
+## 这是什么
+
+星枢把 HarmonyOS 系统的 `hdc shell` 能力封装成本机 HTTP 接口，让任何程序
+（AI 助手、脚本、桌面工具）都能直接操控手机：
+
+```
+调用方 (AI/脚本/App)  --HTTP-->  星枢网关 :18790  --hdcd-->  uid=2000 shell
+```
+
+和「adb 控制安卓」的思路一致，但对象是鸿蒙，且**不需要电脑**——网关跑在手机里。
+
+## 快速开始
+
+1. 在手机上装星枢（[下载](https://github.com/XiotenStellar67/StarPivot/releases)）
+2. 打开 App → 「接口」页 → 打开「HTTP 网关」→ 复制令牌
+3. 按 `SKILL.md` 附录 A 的 30 秒上手代码调用
+
+## 这个技能能做什么
+
+| 类别 | 能力 |
+|---|---|
+| 屏幕 | 截屏、点击、滑动、按键、文字输入、唤醒、解锁 |
+| 界面 | dump 完整控件树（含精确 bounds），不用靠截图猜坐标 |
+| 系统 | 执行任意 shell 命令（uid=2000） |
+| 进程 | 列表、详情、结束 |
+| 应用 | 列表、详情、启动、停止、安装、卸载、清数据 |
+| 文件 | 列表、读、写、删、base64 |
+| 设备 | 型号、UDID、存储、内存、CPU、频率、簇、参数 |
+| 网络 | 套接字、网卡、流量、HTTP 代理 |
+
+## 已知边界
+
+- **不是 root**：读不到 `/data/app`，改不了系统分区
+- **虚拟屏不可用**：`ACCESS_VIRTUAL_SCREEN` 属 `system_basic`，个人开发者签不出来
+- **`/v1/shell` 默认关闭**：需在 App 里手动打开
+- **串行队列**：客户端超时必须 ≥ 服务端档位，否则会把网关堵死（详见 `SKILL.md`）
+
+## 文件
+
+- `SKILL.md` —— 完整文档：30 秒上手、地址探测、端点速查、超时分档、踩坑清单
+- `LICENSE` —— MIT
+
+## 上游
+
+- 应用仓库：https://github.com/XiotenStellar67/StarPivot
+- 对应版本：**1.2.7.30+**（包名 `com.starpivot.hdctool.xs`）
+
+## 使用方式
+
+**方式一（推荐）**：把 `SKILL.md` 放进你的 AI 助手的 skills 目录，它会按需自动加载。
+
+**方式二**：直接把 `SKILL.md` 整份贴给 AI，它读完就会用。
