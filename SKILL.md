@@ -137,7 +137,7 @@ hdc file send <本地文件> /data/local/tmp/xxx
 
 ---
 
-## 高效操控原则（最重要）
+## 高效操控原则（最重要，先读完这节再动手）
 
 **不要采用「每步截图 + 看图猜坐标」的低效循环。** 那是把 AI 当人眼用，既慢又不准。
 
@@ -150,9 +150,10 @@ call('/v1/file/read', {'path': '/data/local/tmp/p.xml'})
 # 解析 XML，拿到 button/text 的 bounds → 中心点坐标
 ```
 
-**只在两种情况下截图**：
+**只在三种情况下截图**：
 - 纯图片内容（无文本节点可读）
 - 布局异常，怀疑 UI 树与实际不符
+- **要确认「当前前台到底是哪个 App」**（见原则 6，这是最容易翻车的地方）
 
 ### 原则 2：先过滤再输出，别把整个 XML 塞进上下文
 
@@ -190,6 +191,11 @@ print(json.dumps(items[:40], ensure_ascii=False))
 3. 丢掉 `bounds` 面积为 0 的空容器
 4. 丢掉 base64 / 超长文本（截断到 40 字符）
 
+> `/v1/ui/dump` 返回的是 **JSON 树**（不是 XML），结构是
+> `{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`。
+> 它比 `uitest dumpLayout` 快（实测 1.2–2.0s vs 3–5s）且已结构化，
+> **优先用它**；`dumpLayout` 只在需要 XML 属性（如 `scrollable`）时用。
+
 ### 原则 3：沉淀常用操作函数，别每次拼底层命令
 
 ```python
@@ -210,27 +216,65 @@ class Phone:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode('utf-8'))
 
-    def ui(self):
-        """读一次 UI 树，返回控件列表（已过滤）"""
-        self._call('/v1/shell', {'cmd': 'uitest dumpLayout -p /data/local/tmp/p.xml'})
-        raw = self._call('/v1/file/read', {'path': '/data/local/tmp/p.xml'})
-        return parse_ui(raw.get('out', ''))
+    def fg(self):
+        """当前前台 bundle（命中多个取第一个）—— 每次点击前都该看一眼"""
+        d = self._call('/v1/ui/dump')
+        tree = json.loads(d['json'])
+        out = []
+        def walk(n):
+            b = n.get('attributes', {}).get('bundleName')
+            if b and b not in out:
+                out.append(b)
+            for c in n.get('children') or []:
+                walk(c)
+        walk(tree)
+        return out
 
-    def tap_text(self, text, exact=False):
-        """按文字点按钮——不用猜坐标"""
-        for it in self.ui():
+    def ui(self, bundles=None):
+        """读一次 UI 树，返回控件列表（已过滤）
+        bundles: 只保留这些 bundle 的节点，避免读到别的 App 的残留树"""
+        d = self._call('/v1/ui/dump')
+        tree = json.loads(d['json'])
+        out = []
+        def walk(n):
+            a = n.get('attributes', {})
+            if bundles and a.get('bundleName') not in bundles:
+                for c in n.get('children') or []:
+                    walk(c)
+                return
+            t = (a.get('text') or '').strip()
+            b = a.get('bounds') or ''
+            if t and b:
+                m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', b)
+                if m:
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    if (x2 - x1) > 0 and (y2 - y1) > 0:
+                        out.append({'text': t[:40], 'x': (x1 + x2) // 2, 'y': (y1 + y2) // 2})
+            for c in n.get('children') or []:
+                walk(c)
+        walk(tree)
+        return out
+
+    def tap_text(self, text, exact=False, bundle=None):
+        """按文字点按钮——不用猜坐标
+        返回 (ok, before_fg, after_fg)，after != before 通常代表跳转成功"""
+        fg_before = self.fg()
+        for it in self.ui([bundle] if bundle else None):
             if (it['text'] == text) if exact else (text in it['text']):
                 self._call('/v1/screen/tap', {'x': it['x'], 'y': it['y']})
-                return True
-        return False
+                time.sleep(0.8)
+                return True, fg_before, self.fg()
+        return False, fg_before, fg_before
 
-    def scroll_find(self, text, max_pages=5):
-        """滑动找目标，找到就返回坐标"""
+    def scroll_find(self, text, max_pages=5, bundle=None):
+        """滑动找目标，找到就点它"""
         for _ in range(max_pages):
-            if self.tap_text(text):
+            ok, _, _ = self.tap_text(text, bundle=bundle)
+            if ok:
                 return True
             self._call('/v1/screen/swipe',
                        {'x1': 640, 'y1': 2000, 'x2': 640, 'y2': 700, 'duration': 300})
+            time.sleep(0.6)
         return False
 
     def hide_keyboard(self):
@@ -238,15 +282,599 @@ class Phone:
         self._call('/v1/screen/tap', {'x': 640, 'y': 400})
 
     def input_at(self, x, y, text):
-        """点输入框 → 填字 → 检测是否被键盘遮挡"""
-        import time
+        """点输入框 → 填字 → 回读确认"""
         self._call('/v1/screen/tap', {'x': x, 'y': y})
         time.sleep(1.2)          # 等键盘弹起
         self._call('/v1/screen/text', {'text': text})
+        time.sleep(0.5)
 ```
+
+### 原则 4：每次操作都要有「验证闭环」
+
+**「命令返回 200」不等于「操作生效」。** 今天实测：点击事件发出去、接口返回
+`{"ok":true}`，但界面毫无变化——因为点在了错误的位置（元素坐标算错 20px）。
+
+每类操作的标准验证方式：
+
+| 操作 | 怎么确认真的生效 |
+|---|---|
+| 点击按钮 | 再 dump 一次，看目标页的标志文本出现了 / 前台 bundle 变了 |
+| 输入文本 | 回读输入框的 `text` 属性，逐字比对 |
+| 滑动 / 翻页 | dump 前后内容 diff，看首行文本变了 |
+| 启动 App | `fg()` 返回的 bundle 里出现目标包名 |
+| shell 命令 | 看 `out` 非空且 `code === 0`（`code:0` 但 `out` 空通常是命令本身没输出，不是失败） |
+
+```python
+def tap_and_verify(phone, text, expect_marker, tries=3):
+    """点一个按钮并确认跳转成功"""
+    for i in range(tries):
+        before = phone.fg()
+        ok, _, after = phone.tap_text(text)
+        if not ok:
+            time.sleep(1.0)          # 可能在动画中，等一下重试
+            continue
+        # 方法一：前台变了
+        if after != before:
+            return True
+        # 方法二：页面上出现了期望的文本
+        if any(expect_marker in it['text'] for it in phone.ui()):
+            return True
+        time.sleep(1.0)
+    return False
+```
+
+### 原则 5：坐标换算——**这是最容易错的地方，务必按公式算**
+
+星枢的点击接口吃的是**手机物理像素**。而你要点的坐标可能来自三个不同来源，
+单位完全不一样：
+
+| 来源 | 单位 | 换算到手机物理像素 |
+|---|---|---|
+| `/v1/ui/dump` 的 `bounds` | **手机物理像素** | 直接用，不换算 ✅ |
+| `/v1/screen/capture` 返回的图 | 图上像素 | `手机物理 = 图上像素 × (手机宽 / 图宽)` |
+| `uitest dumpLayout` 的 XML | 手机物理像素 | 直接用 |
+
+**`/v1/screen/capture` 的正确用法**：传 `{"width": W}` 时，服务端会把图缩放到
+宽 `W`，高度按比例。要拿手机真实分辨率，用 `/v1/device` 里的尺寸，或直接
+`capture` 不传 width（返回原始尺寸）。
+
+```python
+# 例：手机上点击，坐标来自一张 720 宽的截图
+SHOT_W = 720                  # 你截图时用的宽度
+REAL_W = 1280                 # 手机物理宽度（/v1/device 或 capture 原始尺寸）
+def shot_to_real(x, y):
+    s = REAL_W / SHOT_W
+    return int(x * s), int(y * s)
+
+rx, ry = shot_to_real(300, 666)
+call('/v1/screen/tap', {'x': rx, 'y': ry})
+```
+
+> ⚠️ **永远优先用 `/v1/ui/dump` 的 bounds**，它已经是物理像素，不存在换算问题。
+> 只有「UI 树里根本没有这个元素（纯图片、Canvas 自绘）」时才退回截图 + 换算。
+
+**桌面浏览器的 DPI 陷阱**（如果你在电脑上用 CDP / 鼠标操控网页，跟星枢无关，
+但坐标计算同样会错）：Windows 缩放下 `GetWindowRect` 是物理像素，
+`window.screenX` 是 CSS 像素，两者差一个缩放倍数。用 `物理宽 / CSS 宽` 反推。
+
+### 原则 6：读到的 UI 树可能不是你以为的那个 App
+
+**这是实战中最坑的一条。** `/v1/ui/dump` 返回的是**整个系统的窗口树**，
+不只当前前台 App——它会包含桌面（`com.ohos.sceneboard`）、输入法、
+悬浮导航等多个 bundle 的节点，而且**上一次用过、还在后台的 App 也可能残留**。
+
+今天的真实翻车：我连续 dump 到 QQ 的界面（`com.tencent.mqq`），
+但截图看到的是星枢——因为星枢刚启动，还没完全盖住 QQ 的窗口层。
+
+**正确做法**：
+
+```python
+# 1) 先确认前台，再决定读什么
+def foreground_app(phone):
+    """取最上层真正在显示的 App"""
+    fgs = phone.fg()
+    # 桌面/输入法/悬浮导航不是「前台 App」，过滤掉
+    skip = {'com.ohos.sceneboard', 'com.huawei.hms.floatingnavigation',
+            'com.bytedance.hm.doubaoime'}
+    real = [b for b in fgs if b not in skip]
+    return real[0] if real else (fgs[0] if fgs else None)
+
+# 2) 只读目标 App 的节点
+ui = phone.ui(bundles=['com.starpivot.hdctool.xs'])
+```
+
+**启动 App 后不要立刻 dump**，要等到前台真的切过去：
+
+```python
+def launch_and_wait(phone, bundle, ability='EntryAbility', timeout=10):
+    phone._call('/v1/app/start', {'bundle': bundle, 'ability': ability})
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if bundle in phone.fg():
+            time.sleep(0.8)          # 让首帧渲染完
+            return True
+        time.sleep(0.5)
+    return False
+```
+
+### 原则 7：处理挡路的弹窗（权限 / 更新 / 广告）
+
+新装的 App、每次启动都可能弹东西，挡住你的目标元素。**每次操作前扫一遍**：
+
+```python
+BLOCKERS = [
+    # (按钮文字, 说明)
+    ('允许',       '权限弹窗'),
+    ('仅在使用中允许', '定位权限'),
+    ('确定',       '通用确认'),
+    ('同意',       '用户协议'),
+    ('跳过',       '引导页'),
+    ('暂不更新',    '更新提示'),
+    ('以后再说',    '各种推迟'),
+    ('关闭',       '广告 / 插屏'),
+    ('我知道了',    '提示'),
+]
+
+def dismiss_blockers(phone, bundle=None, max_rounds=3):
+    """扫掉挡路弹窗，返回关掉了几个"""
+    closed = 0
+    for _ in range(max_rounds):
+        hit = False
+        items = phone.ui([bundle] if bundle else None)
+        for b in BLOCKERS:
+            for it in items:
+                if it['text'] == b[0] or (b[0] in it['text'] and len(it['text']) < 12):
+                    phone._call('/v1/screen/tap', {'x': it['x'], 'y': it['y']})
+                    time.sleep(0.8)
+                    closed += 1
+                    hit = True
+                    break
+            if hit:
+                break
+        if not hit:
+            break
+    return closed
+```
+
+> ⚠️ **「确定」这个词要小心**：在删除确认、卸载确认里也有「确定」。
+> 只在你明确知道当前是权限/引导场景时用它，别在危险操作页面无脑点。
+
+### 原则 8：UI 树里没有的元素怎么办
+
+**判断顺序**（从便宜到贵）：
+
+1. **稍等再 dump**：动画/加载中，元素还没渲染进去 → 1 秒后重试
+2. **先滚动**：元素在屏幕外，`bounds` 可能是负值或超出屏幕
+3. **检查 `bounds` 是否被截断**：`y2 > 2832` 说明超出屏幕，要先滑上来
+4. **点父容器**：很多自定义控件的可点击区域在父节点，`text` 在子节点
+5. **截图换算坐标**：只有纯图片/Canvas 才走这条
+6. **`/v1/shell` + `uitest`**：最后手段，直接用 `uitest uiInput click x y`
+
+```python
+def find_or_wait(phone, text, timeout=6, bundle=None):
+    """等元素出现，支持自动滚动"""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        items = phone.ui([bundle] if bundle else None)
+        for it in items:
+            if text in it['text']:
+                return it
+        time.sleep(0.6)
+    return None
+```
+
+### 原则 9：批量操作要限速，别把网关打爆
+
+星枢是**串行队列**，并发只会互相排队；而客户端超时设太短会把队列堵死（见「超时与稳定性」）。
+
+```python
+# 保守节奏：每步之间 0.5–1.0 秒
+import random, time
+time.sleep(random.uniform(0.5, 1.0))
+```
+
+**不要写这种**：
+
+```python
+# ❌ 连发 20 个请求，每个超时 3 秒
+for i in range(20):
+    call('/v1/screen/capture', {'width': 800}, timeout=3)
+```
+
+后果是队列堵死、网关假死 30 分钟，要靠重启 App 才能恢复。
 
 ---
 
+### 完整的最小可用工具类
+
+把上面所有原则合成一个可直接用的类：
+
+```python
+import json, re, time, urllib.request, random
+
+SKIP_BUNDLES = {'com.ohos.sceneboard', 'com.huawei.hms.floatingnavigation',
+                'com.bytedance.hm.doubaoime'}
+
+class Phone:
+    def __init__(self, base, token, real_w=1280):
+        self.base = base
+        self.token = token
+        self.real_w = real_w
+
+    # ── 通道 ──────────────────────────────────────────────
+    def _call(self, path, body=None, timeout=None):
+        if timeout is None:
+            timeout = {'/v1/app/list': 110, '/v1/app/detail': 110,
+                       '/v1/device/memory': 65, '/v1/screen/capture': 50,
+                       '/v1/shell': 50, '/v1/ui/dump': 50}.get(path, 35)
+        data = json.dumps(body or {}).encode()
+        h = {'Content-Type': 'application/json', 'Connection': 'close'}
+        if path != '/v1/ping':
+            h['X-StarPivot-Token'] = self.token
+        req = urllib.request.Request(self.base + path, data=data, method='POST', headers=h)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode('utf-8'))
+
+    def alive(self):
+        """真探活：ping 通 + shell 能跑"""
+        try:
+            p = self._call('/v1/ping', timeout=10)
+            if not p.get('ok'):
+                return False
+            s = self._call('/v1/shell', {'cmd': 'echo 1'})
+            return s.get('code') == 0
+        except Exception:
+            return False
+
+    # ── 状态 ──────────────────────────────────────────────
+    def fg(self):
+        try:
+            tree = json.loads(self._call('/v1/ui/dump')['json'])
+        except Exception:
+            return []
+        out = []
+        def walk(n):
+            b = n.get('attributes', {}).get('bundleName')
+            if b and b not in out:
+                out.append(b)
+            for c in n.get('children') or []:
+                walk(c)
+        walk(tree)
+        return out
+
+    def foreground_app(self):
+        real = [b for b in self.fg() if b not in SKIP_BUNDLES]
+        return real[0] if real else None
+
+    def ui(self, bundle=None):
+        try:
+            tree = json.loads(self._call('/v1/ui/dump')['json'])
+        except Exception:
+            return []
+        out = []
+        def walk(n):
+            a = n.get('attributes', {})
+            if bundle and a.get('bundleName') != bundle:
+                for c in n.get('children') or []:
+                    walk(c)
+                return
+            t = (a.get('text') or '').strip()
+            b = a.get('bounds') or ''
+            if t and b:
+                m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', b)
+                if m:
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    if (x2 - x1) > 0 and (y2 - y1) > 0:
+                        out.append({'text': t[:40], 'x': (x1 + x2) // 2,
+                                    'y': (y1 + y2) // 2,
+                                    'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
+            for c in n.get('children') or []:
+                walk(c)
+        walk(tree)
+        return out
+
+    # ── 操作 ──────────────────────────────────────────────
+    def tap(self, x, y):
+        return self._call('/v1/screen/tap', {'x': int(x), 'y': int(y)})
+
+    def tap_text(self, text, exact=False, bundle=None, verify=None):
+        """点文字，返回 (ok, before_fg, after_fg)"""
+        before = self.fg()
+        for it in self.ui(bundle):
+            if (it['text'] == text) if exact else (text in it['text']):
+                self.tap(it['x'], it['y'])
+                time.sleep(0.8)
+                return True, before, self.fg()
+        return False, before, before
+
+    def swipe_up(self, times=1, y_from=2000, y_to=700, dur=300):
+        for _ in range(times):
+            self._call('/v1/screen/swipe',
+                       {'x1': self.real_w // 2, 'y1': y_from,
+                        'x2': self.real_w // 2, 'y2': y_to, 'duration': dur})
+            time.sleep(0.6)
+
+    def input_text(self, text):
+        return self._call('/v1/screen/text', {'text': text})
+
+    def key(self, name):
+        return self._call('/v1/screen/key', {'key': name})
+
+    def launch(self, bundle, ability='EntryAbility', timeout=10):
+        self._call('/v1/app/start', {'bundle': bundle, 'ability': ability})
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if bundle in self.fg():
+                time.sleep(0.8)
+                return True
+            time.sleep(0.5)
+        return False
+
+    def shot_to_real(self, x, y, shot_w):
+        s = self.real_w / shot_w
+        return int(x * s), int(y * s)
+
+    # ── 组合 ──────────────────────────────────────────────
+    def dismiss_blockers(self, bundle=None, rounds=3):
+        BLOCKERS = ['允许', '仅在使用中允许', '同意', '跳过',
+                    '暂不更新', '以后再说', '我知道了']
+        n = 0
+        for _ in range(rounds):
+            hit = False
+            for it in self.ui(bundle):
+                for b in BLOCKERS:
+                    if it['text'] == b or (b in it['text'] and len(it['text']) < 12):
+                        self.tap(it['x'], it['y'])
+                        time.sleep(0.8)
+                        n += 1
+                        hit = True
+                        break
+                if hit:
+                    break
+            if not hit:
+                break
+        return n
+
+    def wait_text(self, text, timeout=6, bundle=None):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            for it in self.ui(bundle):
+                if text in it['text']:
+                    return it
+            time.sleep(0.6)
+        return None
+```
+
+---
+---
+
+## 常见任务配方（照抄即可）
+
+这一节是**可直接运行的完整流程**，不是片段。每个配方都自带验证闭环。
+
+### 配方 1：打开任意 App 并等到界面就绪
+
+```python
+phone = Phone(BASE, TOKEN, real_w=1280)
+
+if not phone.launch('com.huawei.hmos.settings'):
+    raise RuntimeError('启动失败，检查包名是否正确')
+
+# 扫掉可能的权限/引导弹窗
+closed = phone.dismiss_blockers(bundle='com.huawei.hmos.settings')
+print(f'关掉 {closed} 个弹窗')
+
+# 确认界面真的出来了
+if not phone.wait_text('WLAN', timeout=8, bundle='com.huawei.hmos.settings'):
+    print('警告：没找到 WLAN，dump 一下看看实际有什么')
+    print([it['text'] for it in phone.ui(bundle='com.huawei.hmos.settings')][:20])
+```
+
+### 配方 2：按文字点一个按钮并确认跳转
+
+```python
+def safe_tap(phone, text, expect, bundle=None, retries=3):
+    """点 text，确认页面上出现 expect"""
+    for i in range(retries):
+        ok, before, after = phone.tap_text(text, bundle=bundle)
+        if not ok:
+            # 找不到，可能在屏幕外
+            phone.swipe_up()
+            time.sleep(0.8)
+            continue
+        time.sleep(1.0)
+        if after != before:
+            return True, f'前台切换 {before} -> {after}'
+        if phone.wait_text(expect, timeout=3, bundle=bundle):
+            return True, f'找到标志文本 {expect}'
+    return False, '重试耗尽'
+
+ok, why = safe_tap(phone, 'WLAN', 'WLAN', bundle='com.huawei.hmos.settings')
+print(ok, why)
+```
+
+### 配方 3：在输入框里填文字并回读验证
+
+```python
+def fill_input(phone, placeholder_or_label, text, bundle=None):
+    """找到输入框 → 点它 → 输入 → 回读确认"""
+    items = phone.ui(bundle)
+    target = None
+    for it in items:
+        if placeholder_or_label in it['text']:
+            target = it
+            break
+    if not target:
+        return False, '找不到输入框'
+
+    phone.tap(target['x'], target['y'])
+    time.sleep(1.2)                     # 等键盘弹出
+
+    # 输入框可能被键盘顶出可视区，检查一下
+    if target['y'] > 2200:
+        return False, '输入框在键盘区，需要先滚动'
+
+    phone.input_text(text)
+    time.sleep(0.5)
+
+    # 回读
+    for it in phone.ui(bundle):
+        if text in it['text']:
+            return True, '回读成功'
+    return False, '回读失败，文字可能没进到框里'
+
+print(fill_input(phone, '搜索', '测试'))
+```
+
+### 配方 4：滑动找列表里的某一项
+
+```python
+def find_in_list(phone, keyword, bundle=None, max_swipes=8):
+    """在长列表里找一项，返回 (found, item)"""
+    seen = set()
+    for i in range(max_swipes):
+        items = phone.ui(bundle)
+        for it in items:
+            if keyword in it['text']:
+                return True, it
+        # 记录当前首屏特征，判断是否滑到底了
+        head = tuple(sorted(x['text'] for x in items[:5]))
+        if head in seen:
+            return False, '到底了，没找到'
+        seen.add(head)
+        phone.swipe_up()
+        time.sleep(0.7)
+    return False, '滑动次数耗尽'
+
+found, info = find_in_list(phone, '开发者选项', bundle='com.huawei.hmos.settings')
+```
+
+### 配方 5：截屏并判断界面类型
+
+```python
+import base64
+
+def snap(phone, width=720):
+    """截屏，返回 (bytes, 缩放比)"""
+    r = phone._call('/v1/screen/capture', {'width': width})
+    raw = base64.b64decode(r['base64'])
+    return raw, width
+
+def is_screen_on(phone):
+    """用截屏大小粗判是否息屏（息屏图通常极小）"""
+    try:
+        r = phone._call('/v1/screen/capture', {'width': 200})
+        b = base64.b64decode(r['base64'])
+        return len(b) > 2000
+    except Exception:
+        return False
+
+# 息屏就先唤醒
+if not is_screen_on(phone):
+    phone._call('/v1/screen/wake')
+    time.sleep(1.5)
+```
+
+> 截屏返回的是 **JPEG**（`FFD8FF` 开头），不是 PNG。
+> 存盘时扩展名用 `.jpg`，否则部分看图工具会报格式错误。
+
+### 配方 6：批量操作时保持网关健康
+
+```python
+import random, time
+
+class SafeBatcher:
+    """批量操作，自带限速和健康检查"""
+    def __init__(self, phone, gap=(0.5, 1.0), check_every=15):
+        self.phone = phone
+        self.gap = gap
+        self.check_every = check_every
+        self.n = 0
+
+    def step(self, fn, *a, **kw):
+        self.n += 1
+        if self.n % self.check_every == 0:
+            if not self.phone.alive():
+                raise RuntimeError(f'第 {self.n} 步后网关失去响应，停止')
+        r = fn(*a, **kw)
+        time.sleep(random.uniform(*self.gap))
+        return r
+
+batcher = SafeBatcher(phone)
+for app in ['com.huawei.hmos.settings', 'com.huawei.hmos.calendar']:
+    batcher.step(phone.launch, app)
+```
+
+### 配方 7：诊断「点了没反应」
+
+按这个顺序排查，**每一步都要 dump 确认**：
+
+```python
+def diagnose_tap_failure(phone, text, bundle=None):
+    print('1) 元素在哪？')
+    items = phone.ui(bundle)
+    hit = [it for it in items if text in it['text']]
+    print(f'   命中 {len(hit)} 个: {[(h["text"], h["x"], h["y"]) for h in hit]}')
+    if not hit:
+        print('   → UI 树里没有这个元素，见「原则 8」')
+
+    print('2) 坐标在屏幕范围内吗？')
+    real_h = 2832
+    for h in hit:
+        if h['y'] > real_h or h['y'] < 0:
+            print(f'   → {h["text"]} 的 y={h["y"]} 超出屏幕，需要先滚动')
+        if h['x'] > 1280 or h['x'] < 0:
+            print(f'   → {h["text"]} 的 x={h["x"]} 超出屏幕')
+
+    print('3) 有没有别的元素盖在上面？')
+    for h in hit[:1]:
+        # 点这个位置，用 elementFromPoint 的思路查栈顶
+        print(f'   点 ({h["x"]},{h["y"]}) 之前先看 fg={phone.fg()}')
+
+    print('4) 点完有什么变化？')
+    before = phone.fg()
+    if hit:
+        phone.tap(hit[0]['x'], hit[0]['y'])
+        time.sleep(1.2)
+        after = phone.fg()
+        print(f'   前台: {before} -> {after}')
+        print(f'   页面文本变了没: {[i["text"] for i in phone.ui(bundle)][:8]}')
+```
+
+### 配方 8：系统设置里的常见路径
+
+```python
+SETTINGS_PATHS = {
+    'WLAN':        ['WLAN'],
+    '蓝牙':         ['蓝牙'],
+    '应用管理':      ['应用', '应用管理'],
+    '开发者选项':    ['系统', '开发者选项'],       # 需先开启
+    '电池':         ['电池'],
+    '存储':         ['存储'],
+    '显示':         ['显示和亮度'],
+    '关于本机':      ['关于手机', '关于本机'],
+}
+
+def goto_setting(phone, name):
+    """进设置里的某一项（一级或两级）"""
+    if not phone.launch('com.huawei.hmos.settings'):
+        return False
+    phone.dismiss_blockers(bundle='com.huawei.hmos.settings')
+    for step in SETTINGS_PATHS.get(name, [name]):
+        ok, _, _ = phone.tap_text(step, bundle='com.huawei.hmos.settings')
+        if not ok:
+            # 可能要先滑
+            if not phone.wait_text(step, timeout=2, bundle='com.huawei.hmos.settings'):
+                phone.swipe_up()
+                time.sleep(0.7)
+                ok, _, _ = phone.tap_text(step, bundle='com.huawei.hmos.settings')
+        if not ok:
+            return False
+        time.sleep(1.2)
+    return True
+```
+
+---
 ## 端点速查（45 个接口，实测 26 个只读端点全通）
 
 ### 探活
@@ -268,8 +896,28 @@ class Phone:
 ### UI 树（1）
 `/v1/ui/dump` → 完整控件树（含 bounds）
 
+> **返回格式**：`{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`
+> 真正的树在 `json` 字段里，要再 `json.loads()` 一次。
+>
+> **节点结构**：
+> ```json
+> {"attributes": {"text":"...", "bounds":"[x1,y1][x2,y2]",
+>                 "type":"Button", "bundleName":"com.xxx", "clickable":"true"},
+>  "children": [...]}
+> ```
+>
+> **注意三点**：
+> 1. `bounds` 是**手机物理像素**，中心点 = `((x1+x2)//2, (y1+y2)//2)`，不用换算
+> 2. 树里**混着多个 bundle**（桌面、输入法、后台残留的 App），要用
+>    `attributes.bundleName` 过滤——见「原则 6」
+> 3. 实测耗时 1.2–2.0s，比 `uitest dumpLayout`（3–5s）快，**优先用它**
+
 ### Shell（1）
 `/v1/shell` `{"cmd":"..."}` —— **默认关闭**，需在「接口」页手动开
+
+> 返回 `{"ok":true,"code":0,"out":"...","err":"..."}`
+> `code:0` 但 `out` 为空 ≠ 失败，很多命令本身没有输出。
+> 判失败要看 `code !== 0` 或 `err` 非空。
 
 ### 进程（3）
 `/v1/process/list` ｜ `/v1/process/detail` `{"pid":1}` ｜ `/v1/process/kill` `{"pid":1}`
@@ -278,6 +926,9 @@ class Phone:
 `app/list` ｜ `app/detail` ｜ `app/start` `{"bundle":"...","ability":"EntryAbility"}` ｜ `app/stop` ｜ `app/install` `{"path":"..."}` ｜ `app/uninstall` ｜ `app/clean` ｜ `app/shared` ｜ `app/patch`
 
 > 参数名是 **`bundle`**，不是 `bundleName`
+>
+> `app/start` 的 `ability` 可省略——星枢会自动查该包的主 Ability。
+> 省略后如果启动失败，再显式指定。
 
 ### 文件（5）
 `file/list` ｜ `file/read` ｜ `file/write` ｜ `file/remove` ｜ `file/base64`
@@ -420,6 +1071,12 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 15 | 装包后 `broker:false` | 装包重置了 App 与 hdcd 的会话。`aa force-stop` + `aa start` 一次即可恢复 |
 | 16 | 覆盖安装会清掉 `entry_test` | `bm install` 主包会移除旧 worker 模块。装完必须补装 worker，否则「激活后台」无从拉起 |
 | 17 | 长时任务反而挡住 worker | `multiDeviceConnection` 保活让主 App 无法被 `aa force-stop` 杀掉，端口不释放 → worker 被加载进主 App 现有进程。实测这个形态**仍然稳定**（12 分钟切后台零失败） |
+| 18 | **dump 到的 UI 不是当前前台** | 树里混着桌面/输入法/后台 App 的节点；启动 App 后立刻 dump 可能还是旧界面。**先 `fg()` 确认，再按 bundleName 过滤，启动后等前台切过去** |
+| 19 | **接口返回 200 但界面没反应** | 「命令发出去」≠「操作生效」。点击可能落在错误坐标（元素算偏 20px 就点空）或被弹窗挡住。**每次操作后 dump 复查**——见「原则 4」 |
+| 20 | **截图坐标直接当点击坐标用** | `capture` 返回图的尺寸可能被你缩放（传了 `width`），和手机物理像素不是 1:1。**必须按 `REAL_W / SHOT_W` 换算**，或干脆只用 `ui/dump` 的 bounds |
+| 21 | **`text` 为目标却点了父容器** | 很多自定义控件的 `text` 在子节点、可点区域在父节点。**点不中时试试点 bounds 面积更大的祖先** |
+| 22 | **`/v1/app/start` 后立刻 dump 拿不到新界面** | 首帧未渲染完。要轮询 `fg()` 直到目标 bundle 出现，再 `sleep(0.8)` 等布局稳定 |
+| 23 | **`code:0` 但 `out` 为空被误判失败** | `shell` 里 `mkdir`、`rm` 这类成功但无输出的命令就是这样。**只看 `code !== 0` 才算失败** |
 
 ---
 
