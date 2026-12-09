@@ -3,7 +3,7 @@ name: starpivot-phone-control
 description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上时使用。
 license: MIT
 metadata:
-  version: 1.2.7.30-hdctool
+  version: 1.2.7.31-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
@@ -27,7 +27,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 |---|---|
 | 仓库 | https://github.com/XiotenStellar67/StarPivot |
 | 技能仓库 | https://github.com/mijumiju10086/starpivot-phone-control |
-| 对应版本 | **1.2.7.30+**（包名 `com.starpivot.hdctool.xs`） |
+| 对应版本 | **1.2.7.31+**（包名 `com.starpivot.hdctool.xs`） |
 | 许可证 | MIT |
 
 ---
@@ -38,7 +38,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 import json, urllib.request
 
 BASE  = 'http://<手机IP或127.0.0.1>:18790'
-TOKEN = '<星枢「接口」页的令牌，24 位十六进制>'
+TOKEN = '<星枢「中枢」页的令牌，24 位十六进制>'
 
 def call(path, body=None, timeout=60):
     data = json.dumps(body or {}).encode()
@@ -81,34 +81,42 @@ call('/v1/screen/tap', {'x': 640, 'y': 1200})
 
 **星枢的 HTTP 网关默认是关闭的。** 不开的话所有请求都会 `connection refused`。
 
-让用户在星枢 App 里：
-1. 打开「接口」页
+让用户在星枢 App 里（**1.2.7.31 起只有「中枢 / 终端 / 接入AI / 关于」四栏，网关相关全在「中枢」**）：
+1. 切到「中枢」页
 2. 打开「HTTP 网关」开关
 3. 复制「令牌」给 AI
 
-`/v1/shell` 是**独立开关**，默认也关着。需要执行 shell 命令时，要单独打开。
+`/v1/shell` 是**独立开关**，默认也关着。需要执行 shell 命令时，在同一个「中枢」页里单独打开。
+跨应用长任务（在微信/设置等外部应用里停留超过 ~20 秒）建议顺手点「中枢」页的 **「激活后台」**，见附录 E。
 
 ---
 
 ## 附录 B：怎么找到网关地址
 
-星枢监听 `0.0.0.0:18790`（端口可在 App「接口」页改）。按你的位置选地址：
+星枢监听 `0.0.0.0:18790`（端口可在 App「中枢」页改）。按你的位置选地址：
 
 | 你在哪 | 用哪个地址 | 说明 |
 |---|---|---|
 | 同一台手机上（App 内部 / 鸿蒙原生） | `http://127.0.0.1:18790` | 最快 |
 | 电脑，USB 连着手机 | `hdc fport tcp:18790 tcp:18790` → `http://127.0.0.1:18790` | 需要 hdc 可用 |
 | **电脑，走手机热点** | `http://192.168.43.1:18790` | **不插 USB 也能用**，手机热点网关固定为 `.1` |
-| 卓易通 / proot 容器内 | 宿主 IP `172.17.11.1`（热点网桥） | 需在「接口」页开「局域网访问」并重启网关 |
+| 卓易通 / proot 容器内 | 宿主 IP `172.17.11.1`（热点网桥） | 需在「中枢」页开「局域网访问」并重启网关 |
 | 同局域网其他设备 | `http://<手机局域网IP>:18790` | 需开「局域网访问」 |
 
 > 💡 **电脑不插 USB 也能控制手机**：`HeadlessWorker` 监听 `0.0.0.0:18790`，走热点即可。
 > 2026-12-08 实测：`hdc list targets` 为空时，`http://192.168.43.1:18790` 照样能 shell / ui.dump / capture。
 > **判断「网关挂了」之前，先确认电脑连的是不是手机热点、用的哪个 IP。**
 
+> ⚠️ **容器网桥不需要 Wi-Fi，但需要星枢进程活着**。
+> 2026-12-09 实测：手机 **只开个人热点、Wi-Fi 关闭** 时，`ifconfig` 里 `anco-wlan1` 依然挂着 `172.17.11.1`，
+> 容器 `172.17.11.2` 到宿主的 ping 仍为 `1 ms` 0% 丢包。此时若 `172.17.11.1` / `192.168.43.1` **全部超时**，
+> 根因几乎都是 **星枢主进程在后台被系统冻结**（`/proc/<pid>/cgroup` 为 `1:freezer:/Frozen`，
+> 内核 `Recv-Q` 里堆着已握手但没人读的请求），**不是「关 Wi-Fi 断桥」**。
+> 处置：`aa start -a EntryAbility -b com.starpivot.hdctool.xs` 拉回前台，或按附录 E 开「激活后台」。
+
 ### hdc 也能走 TCP（不插 USB）
 
-网关挂掉时的兜底通道。hdcd 在手机上监听 `0.0.0.0:<hdcPort>`（端口随机，见 App「设置」页或 preferences）：
+网关挂掉时的兜底通道。hdcd 在手机上监听 `0.0.0.0:<hdcPort>`（端口随机，见 App「中枢」页或 preferences）：
 
 ```powershell
 hdc tconn 192.168.43.1:46315     # 输出 Connect OK
@@ -118,6 +126,14 @@ hdc file send <本地文件> /data/local/tmp/xxx
 ```
 
 2026-12-08 实测：网关被 `bm install` 打断后，靠这条通道救回来的。
+
+### hdc 端口从哪来：必须开「无线调试」
+
+- `hdcd` 只在 **开发者选项 → 无线调试已开启** 时才在 `127.0.0.1` / `0.0.0.0` 上开 TCP 端口；
+  **只开「USB 调试」不开「无线调试」，本机回环上没有任何 hdc 端口**，星枢必然连不上。
+- 部分机型在「既没连 Wi-Fi、也没开个人热点」时会灰掉「无线调试」。此场景**开个人热点**即可点亮它
+  （热点不要求能上外网，连一个无外网的路由器 Wi-Fi 同样可以）。
+- 首次连接会弹「始终允许此设备调试」，点一次即可，之后不需要电脑参与配对。
 
 ### 令牌
 
@@ -963,7 +979,11 @@ def goto_setting(phone, name):
 > 3. 实测耗时 1.2–2.0s，比 `uitest dumpLayout`（3–5s）快，**优先用它**
 
 ### Shell（1）
-`/v1/shell` `{"cmd":"..."}` —— **默认关闭**，需在「接口」页手动开
+/v1/shell` `{"cmd":"..."}` —— **默认关闭**，需在「中枢」页手动开
+
+> 1.2.7.31 起命令拼接做了加固：首尾多余的 `;` 会被剥掉，且本机 hdcd 通道用**换行**分隔
+> 结束哨兵 `echo @@SPEND@@`。所以 `cmd` 末尾带 `# 注释`、写 `;` 开头的片段都不会再卡到 30 秒超时。
+> 反过来，**不要把 `@@SPEND@@` 当成普通字符串打进业务命令**，会被当成结束标记提前截断。
 
 > 返回 `{"ok":true,"code":0,"out":"...","err":"..."}`
 > `code:0` 但 `out` 为空 ≠ 失败，很多命令本身没有输出。
@@ -1057,13 +1077,13 @@ hdc shell aa start -a EntryAbility -b com.starpivot.hdctool.xs
 ```
 
 **不插 USB 时怎么重启**：网关本身堵死时唯一出路是人工。让用户：
-「打开星枢 → 接口页 → 关掉 HTTP 网关再打开」，或「最近任务里划掉星枢重开」。
+「打开星枢 → 中枢页 → 关掉 HTTP 网关再打开」，或「最近任务里划掉星枢重开」。
 
 ---
 
 ## 附录 C：怎么读工作状态
 
-App「后台」页 / `background-status.json` 里有这些字段，**别误读**：
+App「中枢」页 / `background-status.json` 里有这些字段，**别误读**：
 
 ```json
 {"running":true,"serving":true,"channel":"local","port":18790,
@@ -1079,12 +1099,60 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 
 > ⚠️ **`channel:"local"` 不代表「主 App 在服务」**，它只说明通道类型。
 > 判断 worker 是否在跑：看 `/v1/ping` 返回的 `keepAlive` 是否为空
-> （worker 不申请长时任务 → 空；主 App 会填 `multiDeviceConnection`），
+> （worker 不申请长时任务 → 空；主 App 在 1.2.7.31 起优先填 `dataTransfer`，
+> 失败才退到 `multiDeviceConnection`），
 > 以及 `hilog` 里有没有 `[StarPivotWorker] API 网关已监听`。
 
 ---
 
-## 附录 D：1.2.7.30 修复了什么（为什么建议 1.2.7.30+）
+## 附录 E：后台冻结与「激活后台」（1.2.7.31 重点）
+
+### 现象
+
+星枢主进程被人切到别的 App 后，约 **20~25 秒**会被系统冻结，表现为**所有 HTTP 请求全部超时**
+（`connection refused` 或连上但无响应），而解锁、`ping` 之类看似「服务还活着」的判断全部失真。
+
+原生证据（2026-12-09 真机实测，VYG-AL30 / 7.0.0.111）：
+
+```
+/proc/<pid>/cgroup  ->  1:freezer:/Frozen
+hilog resource_schedule_service/SUSPEND_MANAGER:
+  MaliciousContinuousTaskActivityCheckStopInner uid: 20020484, ret: 0
+  Freeze pid: <pid> success.  NORMAL_FREEZE_AFTER_DOZE
+```
+
+冻结时的网络特征（很容易被误判成「网线/热点断了」）：容器 `172.17.11.2 -> 172.17.11.1:18790`
+的 TCP 已经握手成功，但每条连接的内核 `Recv-Q` 里堆着 163~181 字节没人读，
+而 `0.0.0.0:18790` 仍是 `LISTEN`。**内核在收包、进程不读包 = 进程被冻，不是网络问题。**
+
+### 根因
+
+| 保活档位 | 手机端表现 |
+|---|---|
+| `multiDeviceConnection` | 无真实分布式会话时，切后台 ~21s 就被 `MaliciousContinuousTaskActivityCheck` 撤回并冻结 |
+| `dataTransfer` | 有持续刷新即可长期存活；实测后台 45 秒仍 `ERR_HAS_CONTINUOUS_TASK`（跳过冻结），`/v1/ping` 维持 `0.027~0.091s` |
+| `taskKeeping` | 普通应用拿不到 ACL，直接失败 |
+
+1.2.7.31 已把 `MODES` 与 `module.json5` 的 `backgroundModes` 都调整为 **`dataTransfer` 优先**，
+并订阅 `backgroundTaskManager.on('continuousTaskCancel')`：系统一旦撤回，界面立刻如实显示
+「系统已撤回长时保活（reason N），跨应用长任务请激活后台」，不再假装「运行中」。
+
+> `reason 1` = `USER_CANCEL`（常驻通知被划掉/取消）。**用户手动划掉那条通知，主 App 的保活就没了**，
+> 这是纯前台模式无法绕过的边界。
+
+### 结论与操作
+
+| 场景 | 该怎么做 |
+|---|---|
+| 只是在星枢内点几下、偶尔切出去 < 15s | 开着「系统后台保活」即可 |
+| 要在微信/设置/其它 App 里连续停留 > 20s | **先点「中枢」页「激活后台」**，由 `HeadlessWorker` 独立进程托管 `18790` |
+| 收到「系统已撤回长时保活」 | 重新点一次「系统后台保活」开关，或直接「激活后台」 |
+
+> 「激活后台」后 `keepAlive` 字段为空是**正常的**——worker 不申请长时任务，靠独立进程规避主进程冻结。
+
+---
+
+## 附录 D：1.2.7.30 / 1.2.7.31 修复了什么（为什么建议 1.2.7.31+）
 
 | # | 缺陷 | 现象 | 修复 |
 |---|---|---|---|
@@ -1094,7 +1162,17 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 4 | `/v1/device/memory` 调 `hidumper --mem` | **45 秒超时、输出为空**，并占死串行队列 | 改 `free -m` + `/proc/meminfo`，0.12 秒返回 |
 | 5 | `/v1/net/traffic` 调 `hidumper --net` | **30 秒超时**，连带把后续 `/v1/shell` 拖成「鉴权无响应」 | 加 `\| head -12` 消费输出，2.9 秒返回 |
 
-实测（1.2.7.30，26 个只读端点）：全部通过。18.6 分钟混合负载 559 次请求，失败 0。
+实测（1.2.7.31，26 个只读端点）：全部通过。2026-12-09 真机 78 步跨应用长任务链 78/78 通过（106.39s，单步 0.028~1.581s，平均 0.703s），收尾 `CLOSE_WAIT = 0`。
+
+### 1.2.7.31 追加修复
+
+| # | 缺陷 | 现象 | 修复 |
+|---|---|---|---|
+| 6 | `multiDeviceConnection` 被系统判恶意活动 | 切后台 ~21s 被 `MaliciousContinuousTaskActivityCheckStopInner` 撤回并 `Freeze pid` | `MODES` / `backgroundModes` 改 **`dataTransfer` 优先**，配套 4 分钟 `updateBackgroundRunning` 刷新 |
+| 7 | 保活被撤后界面仍显示「运行中」 | UI 与真实状态脱节，排除故障时被误导 | 订阅 `continuousTaskCancel`，`reassert()` 失败即通知 UI；`onPageShow` 先对账再刷新 |
+| 8 | `execMarked` 只去尾部 `;` | 末尾 `# 注释` 或**前导** `;` 会让 `echo @@SPEND@@` 被吞，卡满 30s 超时 | 首尾 `;` 全剥 + 本机 hdcd 用换行分隔哨兵 |
+| 9 | 「终端」页 `runTerm()` 拼接 | 注入 `; echo xxx` 与内部 `cd ...;` 拼成 `; ;`，语法错等满 30s | 剥首尾 `;`，全空直接提示不发命令 |
+| 10 | 「接入AI」页 AI 卡片 | 只有 DSH GO + 一张含糊的「千问」 | 拆成两栏：DSH GO 主卡 + 「TODAY / Coze / Gemini / GPT」敬请期待 2×2 网格 |
 
 **已知边界**：worker 与主 App 同进程。`aa force-stop com.starpivot.hdctool.xs` 会连 worker 一起杀掉，网关随之断开。正常使用（后台驻留、不从最近任务划掉）不受影响。
 
@@ -1109,7 +1187,7 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 3 | 无位移命令白等 | 已修（`; echo; echo @@SPEND@@` 哨兵） |
 | 4 | keep-alive 挂死 | 服务端一连接一请求，**必须 `Connection: close`** |
 | 5 | 截屏 ok:false | 息屏/锁屏，先 `screen/wake` |
-| 6 | `/v1/shell` 报「未开启」 | 「接口」页手动开 |
+| 6 | `/v1/shell` 报「未开启」 | 「中枢」页手动开 |
 | 7 | 坐标不对 | 优先 dump 取 bounds，不要目测 |
 | 8 | 卓易通容器连不上 | 需开「局域网访问」；容器 NAT 可能只到 `SYN_RECV` |
 | 9 | 虚拟屏不可用 | 个人开发者无解，见「虚拟屏」一节 |
@@ -1120,7 +1198,7 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 14 | `bm install` 打断网关 | 安装自己会 force-stop 应用 → 网关瞬断（`WinError 10061`）。**这是预期**，等 10s 或 `aa start` 拉回。期间用 `hdc tconn IP:PORT` 兜底 |
 | 15 | 装包后 `broker:false` | 装包重置了 App 与 hdcd 的会话。`aa force-stop` + `aa start` 一次即可恢复 |
 | 16 | 覆盖安装会清掉 `entry_test` | `bm install` 主包会移除旧 worker 模块。装完必须补装 worker，否则「激活后台」无从拉起 |
-| 17 | 长时任务反而挡住 worker | `multiDeviceConnection` 保活让主 App 无法被 `aa force-stop` 杀掉，端口不释放 → worker 被加载进主 App 现有进程。实测这个形态**仍然稳定**（12 分钟切后台零失败） |
+| 17 | 长时任务反而挡住 worker | `multiDeviceConnection` 保活让主 App 无法被 `aa force-stop` 杀掉，端口不释放 → worker 被加载进主 App 现有进程。**1.2.7.31 起主保活已换 `dataTransfer`**，此坑降级；真要重启仍建议先在界面关网关再 force-stop |
 | 18 | **dump 到的 UI 不是当前前台** | 树里混着桌面/输入法/后台 App 的节点；启动 App 后立刻 dump 可能还是旧界面。**先 `fg()` 确认，再按 bundleName 过滤，启动后等前台切过去** |
 | 19 | **接口返回 200 但界面没反应** | 「命令发出去」≠「操作生效」。点击可能落在错误坐标（元素算偏 20px 就点空）或被弹窗挡住。**每次操作后 dump 复查**——见「原则 4」 |
 | 20 | **截图坐标直接当点击坐标用** | `capture` 返回图的尺寸可能被你缩放（传了 `width`），和手机物理像素不是 1:1。**必须按 `REAL_W / SHOT_W` 换算**，或干脆只用 `ui/dump` 的 bounds |
@@ -1130,6 +1208,9 @@ App「后台」页 / `background-status.json` 里有这些字段，**别误读**
 | 24 | **点输入框后直接输文字，结果输空或输错框** | 弹出软键盘会顶起并重排页面，点击前的旧坐标作废。**必须点框后重新 `ui()` 在上半区定位，再 `input_text` 并回读验证**（见配方 3） |
 | 25 | **软键盘挡住底部提交按钮** | 提交前先调用 `dismiss_kb()` 探测是否仍在输入态（底部出现输入法键位再发 `Back`），**不要无条件发 `Back`**，否则无键盘时会误退上一页 |
 | 26 | **窄标签 / 贴边控件总点不中** | 如单选框 `"A."` 太窄可向右偏移点击正文区（如 `x2 + int(real_w * 0.15)`）；控件贴左右边缘被截断时先横向滑回屏幕中央再点 |
+| 27 | **PC 端 `HTTP_PROXY` 把手机 IP 也代理掉** | 环境里设了 `HTTP_PROXY=http://127.0.0.1:7897` 且 `NO_PROXY` 不含 `192.168.43.1` / `172.17.11.1` 时，请求会走代理并在 ~10s 报 `502`。**Python 用 `urllib.request.build_opener(urllib.request.ProxyHandler({}))`，curl 用 `--noproxy '*'`** |
+| 28 | **容器网桥全超时却怪「关了 Wi-Fi」** | 只开热点、关 Wi-Fi 时 `anco-wlan1 (172.17.11.1)` 仍在线、`ping 172.17.11.2` 仍 `1ms`。全超时的真凶是主进程被冻结（`1:freezer:/Frozen`），见附录 E。**先查 cgroup，再谈网络** |
+| 29 | **只开「USB 调试」不开「无线调试」** | 本机 `127.0.0.1` 上不会有任何 hdc TCP 端口，星枢必然连不上。无线调试在某些状态下需要「个人热点」或任意 Wi-Fi 才可点亮，但**不要求能上外网** |
 
 ---
 
