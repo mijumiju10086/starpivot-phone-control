@@ -1375,6 +1375,97 @@ hilog resource_schedule_service/SUSPEND_MANAGER:
 
 ---
 
+## 附录 F：9568322 —— 内嵌 worker 装不上（`not trusted app source`）
+
+### 现象
+
+「中枢」页 → 后台托管 → 点「激活后台」，报：
+
+```
+激活失败：工作模块安装被拒：<时间> /data/local/tmp/starpivot-worker-<sha前12>.hap
+error: failed to install bundle.
+code:9568322
+error: signature verification failed due to not trusted app source.
+| 第3路：<同样的输出，一字不差>
+```
+
+**关键特征：三路重试（裸装 / `-d` / `-d -u 100`）输出完全相同。** 看到这个就该停手，
+不要再加参数试第四次 —— 这不是参数问题。
+
+### 定位步骤（照做，5 分钟出结论）
+
+```bash
+# 1) 从安装包或 release 目录取出内嵌 worker
+python -c "import zipfile,io; z=zipfile.ZipFile(r'StarPivot-<ver>.hap'); io.open('w.hap','wb').write(z.read('resources/rawfile/starpivot-worker.hap'))"
+
+# 2) 用签名工具导出它的 profile（不需要手机！）
+java -jar hap-sign-tool.jar verify-app -inFile w.hap -outCertChain cc.cer -outProfile pf.p7b
+
+# 3) 看 app-distribution-type —— 这一行就是答案
+```
+
+`pf.p7b` 里是 JSON，关键三个字段：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `type` | `release` / `debug` | debug 会带 `debug-info.device-ids` 白名单 |
+| `app-distribution-type` | **`app_gallery`** / `os_integration` / 空 | `app_gallery` = **只允许应用市场安装** |
+| `bundle-info.bundle-name` | 包名 | 必须与主包一致 |
+
+### 根因
+
+| 环节 | 事实 |
+|---|---|
+| 应用内 `bm install` 的调用者 | `bm` 命令行，uid 2000 → 属**侧载通道** |
+| worker 的 profile | `app-distribution-type: app_gallery`，`device-ids: []` |
+| BMS 判定 | `app_gallery` 的包只认「由应用市场安装」，侧载 → **9568322 not trusted app source** |
+| 为什么 `-d` 无效 | `-d` 只是让 bms 按 debug 规则验 pkcs7，**不改变 profile 的分发类型** |
+| 为什么包本身没坏 | `hap-sign-tool verify-app` 在电脑上跑是 `Verify success` |
+
+对照：debug 包内嵌的 worker 是 `type: debug` + `device-ids: ['<你的 UDID>']`，
+所以**只在白名单设备上**能侧载成功 —— 这就是「自己机器好使、别人手机全挂」的全部原因。
+
+> ⚠️ **从应用市场装的主 HAP 即使被重签，`resources/rawfile/` 里的 worker 仍是原始字节**，
+> 签名不会跟着变。所以这个坑**一定会在所有真实用户身上复现**，不是偶发。
+
+### 这个坑为什么必然出现（架构层）
+
+`entry_test` 来自 `entry@ohosTest` target，是**测试模块**：
+
+```json5
+// entry/src/ohosTest/module.json5
+"name": "entry_test",
+"type": "feature",
+"deliveryWithInstall": true,
+"process": ":worker",
+"testRunner": { "name": "OpenHarmonyTestRunner", ... }
+```
+
+- 测试模块**不能随 .app 经应用市场分发**（`build-profile.json5` 的 `modules` 里只有 `entry`，
+  `.app` 里也只有 `entry-default.hap`）。
+- 所以 worker 唯一的安装途径就是运行时 `bm install` —— 正好撞上系统最严的信任检查。
+- worker 还硬依赖 `@kit.TestKit`：`delegator.getAppContext()` 拿 Context、
+  `Driver.create()` 拉起 `uitest start-daemon` 维持后台存活。这两处让它无法简单改成普通模块。
+
+### 三个方向（按代价排序）
+
+| 方向 | 做法 | 代价 / 风险 |
+|---|---|---|
+| **A. 改为随包分发** | `entry_test` 改造成正式 `feature` 模块，打进同一个 `.app`（`deliveryWithInstall: true`），由应用市场一起装，**彻底删掉 `bm install`** | 需去掉 `testRunner`、另给 Context 来源、`Driver.create()` 那套后台维持要重做。唯一治本 |
+| **B. 承认限制** | 普通用户只用主进程 `dataTransfer` 保活；「激活后台」标注为开发者/自签设备专用 | 零改动，但公众拿不到跨应用长任务 |
+| **C. 只补提示** | 把 `9568322` 加进 `WorkerInstaller.ets:532` 的 `trustRoot` 正则，给出可读原因 | 止血，不解决 |
+
+代码现状（`WorkerInstaller.ets`）：
+
+```ts
+const badRe: RegExp = /\bfail|error|denied|not\s+allow|9568/i;   // 能捕获 9568322
+const trustRoot: boolean = /9568257|pkcs7|verify\s+pkcs7/i.test(insOut);  // 认不出 9568322
+```
+
+9568322 落到 `badRe` 但 `trustRoot` 判 false → 用户只看到原始 dump，没有任何可操作提示。
+
+---
+
 ## 附录 D：1.2.7.30 / 1.2.7.31 修复了什么（为什么建议 1.2.7.31+）
 
 | # | 缺陷 | 现象 | 修复 |
@@ -1439,6 +1530,7 @@ hilog resource_schedule_service/SUSPEND_MANAGER:
 | 32 | **`attributes` 兼容坑导致「明明看到却找不到」** | 星枢 dump 树的节点**有的是 `{attributes:{text,bounds}}`，有的是扁平 `{text,bounds}`**。只读 `node['attributes']` 会漏掉一半控件，报 `node not found` 但你截图明明看见了。**取值一律 `a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n`** |
 | 33 | **长任务链一步崩掉、后面全没跑** | 脚本里某步 `raise`，结果 78 步只跑完 12 步，还误判成「网关挂了」。**单步必须 try/except 包住，记 FAIL 继续，最后统一看汇总**（原则 10） |
 | 34 | **`sleep(2~3s)` 求稳反而把 5 分钟跑成 10 分钟** | 真机 78 步带 0.5 秒间隔只要 106 秒。间隔超过 1 秒纯属浪费，界面 0.4~0.6 秒就渲染完了 |
+| 35 | **「激活后台」报 9568322 `not trusted app source`，且三路重试全同一句** | 详见附录 F。这不是包坏了，是**内嵌 worker 的 profile 分发类型不对**：`app-distribution-type: app_gallery` 的包只能由应用市场安装，应用内 `bm install` 属侧载通道，必被拒。`-d` / `-d -u 100` 改变不了分发类型，所以三路输出一字不差。**先解 profile 看 distribution-type，再决定往哪查** |
 
 ---
 
