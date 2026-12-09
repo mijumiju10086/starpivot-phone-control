@@ -3,7 +3,7 @@ name: starpivot-phone-control
 description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单，以及「一次思考跑一整段脚本」的提速方法论（真机 78 步 106 秒）。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上、手机端 AI 比电脑端慢时使用。
 license: MIT
 metadata:
-  version: 1.2.7.31-hdctool
+  version: 1.2.7.32-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
@@ -1489,6 +1489,29 @@ const trustRoot: boolean = /9568257|pkcs7|verify\s+pkcs7/i.test(insOut);  // 认
 | 10 | 「接入AI」页 AI 卡片 | 只有 DSH GO + 一张含糊的「千问」 | 拆成两栏：DSH GO 主卡 + 「TODAY / Coze / Gemini / GPT」敬请期待 2×2 网格 |
 
 **已知边界**：worker 与主 App 同进程。`aa force-stop com.starpivot.hdctool.xs` 会连 worker 一起杀掉，网关随之断开。正常使用（后台驻留、不从最近任务划掉）不受影响。
+
+### 1.2.7.32 —— 9568322 定位式修复
+
+起因：从应用市场装的版本点「激活后台」必然报 `9568322 not trusted app source`，
+旧代码用一个 `trustRoot: boolean` 判不出来，拼空串，用户只看到原始 dump；
+且三条降级命令在该场景下输出一字不差，白等 3×60 秒。
+
+| # | 缺陷 | 修复 |
+|---|---|---|
+| 11 | `trustRoot` 用布尔量装多类原因 | 换成 `InstallVerdict.ets` 的**错误码规则表**：`9568322 / 9568257 / 9568269 / 9568289 / 9568273` 各有一条「做了什么 / 为什么不行 / 该怎么办」，命不中明说「未收录」，不猜 |
+| 12 | 三路穷举重试 | 改为**读包内 profile 再决定**：`scanProfile()` 扫 HAP 尾部的签名块明文，取 `app-distribution-type`。`app_gallery` → 传输前就拒绝；`debug` → 单条 `bm install -d`；其余 → 单条裸装。全表只有 `9568269` 允许原地补 `chmod 644` 重跑一次 |
+| 13 | debug profile 不带 `-d` 会报 9568257 | 命令由 profile 类型决定：`kind==='debug'` 带 `-d`，`release` 必须不带。这是可推导的，不是试出来的 |
+| 14 | 回显说失败就当失败 | 抛错前先问系统（`bm dump` 查 `entry_test` + versionCode）。成功回显文案不是稳定契约，**以 dump 为准** |
+| 15 | 状态文件坏了 = 未运行 | `StatusLoad` 三态：`missing / ok / broken / oversize / unreadable`。`status` 只在 `ok` 时非 null，界面单独显示「状态文件异常」 |
+| 16 | `online()` 分不清「冻结」和「已死」 | 新增 `liveness()`：心跳新鲜 → 0 次网络；心跳过期但**端口还能握手 = 进程在、被冻结**；握手被拒 = 真没了。带 5 秒节流 + 9 秒保鲜 + 在途去重，按 1.5 秒轮询调不会打爆 |
+
+**发布版的行为变化（重要）**：`app_gallery` 的 worker 现在**在传输前就被拒绝**，
+文案直说「普通用户不需要这个功能，系统后台保活已覆盖；跨应用长任务受平台分发策略限制」。
+不再假装重试。开发者自签包（debug profile）行为不变。
+
+> 实测判据（2026-12-09，两包各 1.1 MB）：
+> release 包内嵌 worker → `kind=release / dist=app_gallery` → **拒绝**；
+> debug 包内嵌 worker → `kind=debug / dist=（未声明）` → **放行，命令带 `-d`**。
 
 ---
 
