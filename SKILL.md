@@ -1,13 +1,13 @@
 ---
 name: starpivot-phone-control
-description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上时使用。
+description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单，以及「一次思考跑一整段脚本」的提速方法论（真机 78 步 106 秒）。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上、手机端 AI 比电脑端慢时使用。
 license: MIT
 metadata:
   version: 1.2.7.31-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
-whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入、shell、文件/进程/应用管理，或排查「星枢网关连不上」「越跑越慢后全超时」。也用于判断 StarPivot 能否跨卓易通 proot 容器被 DSH-Go 调用。
+whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入、shell、文件/进程/应用管理，或排查「星枢网关连不上」「越跑越慢后全超时」「手机端 AI 操控比电脑端慢很多」。也用于判断 StarPivot 能否跨卓易通 proot 容器被 DSH-Go 调用。
 ---
 
 # 星枢（StarPivot）手机控制技能
@@ -74,6 +74,12 @@ call('/v1/screen/tap', {'x': 640, 'y': 1200})
 | 2 | 客户端超时 ≥ 服务端档位（见「超时与稳定性」） | 超时太短会把网关串行队列堵死，需重启才能恢复 |
 | 3 | 不要并发 | 网关串行执行，并发只会互相排队 |
 | 4 | 坐标从 `ui/dump` 的 bounds 取 | 目测必错，尤其不同分辨率机型 |
+
+**第五条铁律（最容易忽略、代价最大）**：
+
+| 5 | **一次思考跑一整段脚本，不要一步一步问** | 逐步对话 10 步要 40~90 秒；写成一段脚本只要 7~10 秒。详见「原则 0」 |
+
+> 真机基准：78 步跨应用长任务链 **106 秒**（0.703 秒/步）。你的脚本如果跑同样步数要 5 分钟，问题在调用节奏，不在网关。
 
 ---
 
@@ -157,6 +163,65 @@ hdc file send <本地文件> /data/local/tmp/xxx
 
 **不要采用「每步截图 + 看图猜坐标」的低效循环。** 那是把 AI 当人眼用，既慢又不准。
 
+---
+
+### 原则 0：**一次思考跑一整段脚本 —— 这是快与慢的唯一天壤之别**
+
+这是 2026-12-09 真机对照测出来的最大差距，**比其它所有优化加起来都重要**。
+
+| 做法 | 10 步操作的真实耗时 | 原因 |
+|---|---|---|
+| **逐步对话**（每步一次模型思考 + 一次工具调用） | **40~90 秒**，还容易在第 4 步跑偏 | 每轮思考 3~8 秒；每轮都要把 UI 树重新读进上下文 |
+| **一段脚本连续跑**（一次思考 → 一次 `pwsh`/`python` 执行 10~78 步） | **7~10 秒** | 网络往返 ~0.7 秒/步，模型只思考一次 |
+
+实测基准（VYG-AL30，`http://192.168.43.1:18790`）：
+**78 步跨应用长任务链（含设置页后台驻留 35 秒）= 106.39 秒，单步 0.028~1.581 秒，平均 0.703 秒。**
+
+**所以正确姿势永远是**：
+
+```
+想清楚要做什么 → 一次性写出整段 Python → 跑一次 → 只看失败项 → 定点修
+```
+
+```python
+# ✅ 正确：一个脚本里跑完「切tab→点输入框→输文本→执行→验证→清屏→切下一个tab」
+steps = [
+    ('tap 终端',      '/v1/screen/tap',  {'x': 496, 'y': 2618}, None),
+    ('dump 终端',     '/v1/ui/dump',     {},                    '执行'),
+    ('tap 输入框',    '/v1/screen/tap',  {'x': 514, 'y': 587},  None),
+    ('输入命令',      '/v1/screen/text', {'text': 'uname'},      None),
+    ('收起键盘',      '/v1/screen/key',  {'key': 'Back'},       None),
+    ('点执行',        '/v1/screen/tap',  {'x': 1113, 'y': 587}, None),
+    ('验证结果',      '/v1/ui/dump',     {},                    '完成 · exit 0'),
+]
+for name, path, body, expect in steps:
+    c, d, dt = post(path, body, timeout=35)
+    ok = c == 200 and d.get('ok') is True
+    if expect:
+        ok = ok and expect in json.dumps(d, ensure_ascii=False)
+    print(f'[{"PASS" if ok else "FAIL"}] {name} {dt:.3f}s')
+    time.sleep(0.5)
+```
+
+```python
+# ❌ 错误：每步都单独问一次模型
+call('/v1/screen/tap', {'x': 496, 'y': 2618})   # ← 然后停下来等模型回复
+call('/v1/ui/dump')                              # ← 再停下来等模型回复
+```
+
+**四条配套纪律**（都是真机踩出来的）：
+
+1. **脚本里自带验证，不靠肉眼**。每步带一个 `expect` 断言，打印 `PASS/FAIL`，你只看失败那几行。
+2. **失败不中断整条链**。用 `try/except` 包住单步，记 FAIL 继续跑，最后统一看汇总——否则一处 FAIL 就要重跑 78 步。
+3. **UI 树只在脚本内解析，不要 dump 出来给模型看**。`ui/dump` 常 80~180KB，喂进上下文既慢又碎。
+   脚本里 `json.loads` 后只 `print` 命中的 3~5 个控件即可。
+4. **一次批量 = 一个 `pwsh` / `python` 进程**。进程启动开销 (~0.3s) 远比一次模型思考 (3~8s) 便宜，别省。
+
+> **手机端 AI 慢的具体表现与解法**：
+> 如果它一次只发一个请求、每步都要读整棵 UI 树、还要截图判断——
+> 那不是星枢慢（网关本身 0.03~1.5 秒/次），是**调用节奏**慢。
+> 让它按上面这个模板改成「一次思考跑一段」，速度立刻与电脑端拉平。
+
 ### 原则 1：优先读 UI 控件树，默认不截图
 
 ```python
@@ -173,7 +238,25 @@ call('/v1/file/read', {'path': '/data/local/tmp/p.xml'})
 
 ### 原则 2：先过滤再输出，别把整个 XML 塞进上下文
 
-`dumpLayout` 出来的 XML 常有 100KB+，直接读会把上下文吃光。**必须本地过滤**：
+`dumpLayout` 出来的 XML 常有 100KB+，直接读会把上下文吃光。**必须本地过滤**。
+
+> **更硬的规矩：把 UI 树解析写在脚本里，只 print 你要的那几行。**
+> `/v1/ui/dump` 在真机上返回 80~180KB（星枢自己的首页 112KB、系统设置 169KB）。
+> 一旦这坨东西进了模型上下文，光读它就要好几秒，而且后续每轮都会重复计费——
+> 这比网络往返慢一个数量级。对照做法：
+>
+> ```python
+> # ✅ dump 在脚本里消化，只 print 命中项
+> d = call('/v1/ui/dump')
+> tree = json.loads(d['json'])
+> hits = find_text(tree, ['中枢', '终端', '接入AI', '关于'])   # 只返回这 4 条
+> print(hits)          # 150 字节进上下文
+> ```
+>
+> ```python
+> # ❌ 把整棵树 print 出来，让模型自己找
+> print(json.dumps(tree, ensure_ascii=False))    # 112KB 进上下文，每轮重复
+> ```
 
 ```python
 import re, json
@@ -207,6 +290,46 @@ print(json.dumps(items[:40], ensure_ascii=False))
 3. 丢掉 `bounds` 面积为 0 的空容器
 4. 折叠 base64 / 超长文本（如含 `iVBOR` 或 `==` 且长度 > 60 替换成 `<base64_img>`，其余截断到 40 字符）
 5. 按 `(y1, x1)` 从上到下、从左到右排序输出
+6. **只取前 N 条**（N=20~40）。真机实测：一个页面有文字的控件 60~200 个，
+   但真正要点的往往在前 40 条里；全量喂进去纯属浪费上下文
+
+**`find_text` —— 最常用的一行工具**（比 `parse_ui` 更省，直接按关键词命中）：
+
+```python
+def find_text(tree, keywords, exact=False, min_y=0, max_y=99999):
+    """在 UI 树里按文本找控件，返回 [{text, x, y, type, bounds}]。
+    keywords: 字符串或列表；exact=False 时用子串匹配。"""
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    out = []
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return
+        a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
+        t = str(a.get('text', '') or a.get('description', '') or '').strip()
+        b = a.get('bounds') or ''
+        if t and b:
+            hit = (t in keywords) if exact else any(k in t for k in keywords)
+            if hit:
+                m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', b)
+                if m:
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    if (x2 - x1) > 0 and (y2 - y1) > 0 and min_y <= (y1 + y2) // 2 <= max_y:
+                        out.append({'text': t[:40], 'type': a.get('type', ''),
+                                    'x': (x1 + x2) // 2, 'y': (y1 + y2) // 2, 'bounds': b})
+        for c in n.get('children') or []:
+            walk(c)
+
+    walk(tree)
+    return out
+```
+
+> ⚠️ **`attributes` 兼容坑**（2026-12-09 实测踩到）：星枢 `/v1/ui/dump` 的节点
+> **有些带 `attributes` 字典，有些是扁平结构（`text`/`bounds` 直接挂在节点上）**。
+> 只按 `node['attributes']['text']` 取会漏掉一半控件，表现为「明明看到了却报 node not found」。
+> 上面 `find_text` 里的 `a = n.get('attributes') if isinstance(...) else n` 就是为这个写的，**别删**。
+> 同理解析 bounds 时必须校验 `x2>x1 and y2>y1`，否则会拿到大量 0 面积容器。
 
 > `/v1/ui/dump` 返回的是 **JSON 树**（不是 XML），结构是
 > `{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`。
@@ -239,7 +362,10 @@ class Phone:
         tree = json.loads(d['json'])
         out = []
         def walk(n):
-            b = n.get('attributes', {}).get('bundleName')
+            if not isinstance(n, dict):
+                return
+            a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
+            b = a.get('bundleName')
             if b and b not in out:
                 out.append(b)
             for c in n.get('children') or []:
@@ -254,7 +380,10 @@ class Phone:
         tree = json.loads(d['json'])
         out = []
         def walk(n):
-            a = n.get('attributes', {})
+            if not isinstance(n, dict):
+                return
+            # 节点有两种形态：带 attributes 字典 / 扁平（text、bounds 直接挂节点上）
+            a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
             if bundles and a.get('bundleName') not in bundles:
                 for c in n.get('children') or []:
                     walk(c)
@@ -370,6 +499,26 @@ call('/v1/screen/tap', {'x': rx, 'y': ry})
 > ⚠️ **永远优先用 `/v1/ui/dump` 的 bounds**，它已经是物理像素，不存在换算问题。
 > 只有「UI 树里根本没有这个元素（纯图片、Canvas 自绘）」时才退回截图 + 换算。
 
+**最省事的做法：根本不截图，也就没有换算是**。
+
+```python
+# ✅ 好：直接从 dump 拿坐标点
+hits = find_text(tree, '执行', exact=True)
+call('/v1/screen/tap', {'x': hits[0]['x'], 'y': hits[0]['y']})
+```
+
+```python
+# ❌ 差：截图 → 看图 → 估算坐标 → 换算 → 点
+shot = call('/v1/screen/capture', {'width': 720})['base64']
+# ... 模型看图估坐标、算缩放比 ...
+```
+
+截图路径的真实代价：**一张 720p JPEG ≈ 60~100KB base64**，进上下文要好几秒，
+而 `find_text` 只返回 **~120 字节**。同等信息量，成本差 500~800 倍。
+
+**什么时候才必须截图**：纯图片界面（验证码、图表）、Canvas 自绘游戏、
+`ui/dump` 返回的树里完全没有目标文本且已确认不是解析问题。
+
 **桌面浏览器的 DPI 陷阱**（如果你在电脑上用 CDP / 鼠标操控网页，跟星枢无关，
 但坐标计算同样会错）：Windows 缩放下 `GetWindowRect` 是物理像素，
 `window.screenX` 是 CSS 像素，两者差一个缩放倍数。用 `物理宽 / CSS 宽` 反推。
@@ -484,21 +633,89 @@ def find_or_wait(phone, text, timeout=6, bundle=None):
 
 星枢是**串行队列**，并发只会互相排队；而客户端超时设太短会把队列堵死（见「超时与稳定性」）。
 
+**但「限速」不等于「慢慢来」——正确节奏是 0.4~0.6 秒间隔，不是 2 秒。**
+
+2026-12-09 真机实测参考（VYG-AL30）：
+
+| 操作 | 实测耗时 | 建议间隔 |
+|---|---|---|
+| `/v1/ping` | 0.03~0.05 s | 0 |
+| `/v1/shell`（短命令） | 0.12~0.25 s | 0.3 s |
+| `/v1/screen/tap` / `key` / `text` | 0.38~0.60 s | 0.5 s |
+| `/v1/ui/dump`（80~180KB） | 1.0~1.9 s | 0.4 s |
+| `/v1/screen/capture` 720p | 0.68~1.05 s | 0.5 s |
+| `/v1/device` | 0.20~0.36 s | 0.3 s |
+
+> 结论：**78 步带 0.5 秒间隔，总耗时 106 秒（平均 0.7 秒/步）**。
+> 如果你的脚本跑同样步数要 5 分钟以上，问题一定在「每步都跟模型对话」，不在限速。
+
 ```python
-# 保守节奏：每步之间 0.5–1.0 秒
-import random, time
-time.sleep(random.uniform(0.5, 1.0))
+# 推荐节奏
+time.sleep(0.5)
 ```
 
-**不要写这种**：
-
 ```python
-# ❌ 连发 20 个请求，每个超时 3 秒
+# ❌ 两个极端都是错的
+
+# 极端一：连发不等待，超时还设很短 → 队列堵死 30 分钟
 for i in range(20):
     call('/v1/screen/capture', {'width': 800}, timeout=3)
+
+# 极端二：每步 sleep 2~3 秒「求稳」 → 78 步白等 4 分钟
+for step in steps:
+    do(step)
+    time.sleep(2.5)
 ```
 
-后果是队列堵死、网关假死 30 分钟，要靠重启 App 才能恢复。
+---
+
+### 原则 10：**长任务链要能断点续跑，别一次崩了全重来**
+
+78 步的链，第 40 步失败就全废，非常浪费。真机做法：
+
+```python
+log = []
+
+def step(name, path, body, expect=None, timeout=35, retries=1):
+    """单步执行：失败不抛异常，记 FAIL 继续；支持一次重试"""
+    global log
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            c, d, dt = post(path, body, timeout=timeout)
+            ok = (c == 200 and d.get('ok') is True)
+            if expect and ok:
+                ok = expect in json.dumps(d, ensure_ascii=False)
+            if ok:
+                log.append({'name': name, 'ok': True, 's': round(dt, 3)})
+                print(f'[PASS] {name} {dt:.3f}s', flush=True)
+                return d
+            last = f'code={c} ok={d.get("ok")}'
+        except Exception as e:
+            last = f'{type(e).__name__}: {e}'
+        if attempt < retries:
+            time.sleep(0.8)
+    log.append({'name': name, 'ok': False, 'detail': last})
+    print(f'[FAIL] {name} {last}', flush=True)
+    return None
+
+# 跑完再看汇总，只看失败项
+for name, path, body, expect in STEPS:
+    step(name, path, body, expect)
+failed = [r for r in log if not r['ok']]
+print(f'\n=== {len(log)-len(failed)}/{len(log)} PASS ===')
+for r in failed:
+    print(' FAIL:', r['name'], '|', r['detail'])
+```
+
+**三条铁律**：
+
+1. **单步失败不中断**。用上面的 `step()` 包住，一口气跑完再看汇总。
+2. **每步之间 `time.sleep(0.5)`**，既是限速也是给界面留渲染时间。
+3. **修的时候只重跑失败的**。把 FAIL 的步骤单独抽出来跑，不要整条链重来。
+
+> 反面教材（真实踩过）：脚本里第 12 步 `raise`，导致后面 66 步全没跑，
+> 还以为「网关挂了」，实际是脚本自己崩了。
 
 ---
 
@@ -552,7 +769,10 @@ class Phone:
             return []
         out = []
         def walk(n):
-            b = n.get('attributes', {}).get('bundleName')
+            if not isinstance(n, dict):
+                return
+            a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
+            b = a.get('bundleName')
             if b and b not in out:
                 out.append(b)
             for c in n.get('children') or []:
@@ -572,7 +792,10 @@ class Phone:
         out = []
         status_y = int(self.real_h * 0.045)
         def walk(n):
-            a = n.get('attributes', {})
+            if not isinstance(n, dict):
+                return
+            # 扁平 / 带 attributes 两种节点形态都要吃
+            a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
             if bundle and a.get('bundleName') != bundle:
                 for c in n.get('children') or []:
                     walk(c)
@@ -1211,6 +1434,11 @@ hilog resource_schedule_service/SUSPEND_MANAGER:
 | 27 | **PC 端 `HTTP_PROXY` 把手机 IP 也代理掉** | 环境里设了 `HTTP_PROXY=http://127.0.0.1:7897` 且 `NO_PROXY` 不含 `192.168.43.1` / `172.17.11.1` 时，请求会走代理并在 ~10s 报 `502`。**Python 用 `urllib.request.build_opener(urllib.request.ProxyHandler({}))`，curl 用 `--noproxy '*'`** |
 | 28 | **容器网桥全超时却怪「关了 Wi-Fi」** | 只开热点、关 Wi-Fi 时 `anco-wlan1 (172.17.11.1)` 仍在线、`ping 172.17.11.2` 仍 `1ms`。全超时的真凶是主进程被冻结（`1:freezer:/Frozen`），见附录 E。**先查 cgroup，再谈网络** |
 | 29 | **只开「USB 调试」不开「无线调试」** | 本机 `127.0.0.1` 上不会有任何 hdc TCP 端口，星枢必然连不上。无线调试在某些状态下需要「个人热点」或任意 Wi-Fi 才可点亮，但**不要求能上外网** |
+| 30 | **手机端 AI 比电脑端慢十倍** | 典型症状：一次只发一个请求、每步都要重新 dump 整棵 UI 树、还要截图判断。**根因是调用节奏，不是网关**（网关实测 0.03~1.5 秒/次）。解法见「原则 0」：一次思考跑一整段脚本 |
+| 31 | **把 UI 树 / 截图 base64 直接喂给模型** | `/v1/ui/dump` 80~180KB、720p 截图 base64 60~100KB。一次进上下文就要好几秒，且后续每轮重复计费。**必须脚本内解析、只 print 命中项（~120 字节）** |
+| 32 | **`attributes` 兼容坑导致「明明看到却找不到」** | 星枢 dump 树的节点**有的是 `{attributes:{text,bounds}}`，有的是扁平 `{text,bounds}`**。只读 `node['attributes']` 会漏掉一半控件，报 `node not found` 但你截图明明看见了。**取值一律 `a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n`** |
+| 33 | **长任务链一步崩掉、后面全没跑** | 脚本里某步 `raise`，结果 78 步只跑完 12 步，还误判成「网关挂了」。**单步必须 try/except 包住，记 FAIL 继续，最后统一看汇总**（原则 10） |
+| 34 | **`sleep(2~3s)` 求稳反而把 5 分钟跑成 10 分钟** | 真机 78 步带 0.5 秒间隔只要 106 秒。间隔超过 1 秒纯属浪费，界面 0.4~0.6 秒就渲染完了 |
 
 ---
 
