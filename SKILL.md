@@ -143,19 +143,25 @@ hdc file send <本地文件> /data/local/tmp/xxx
 
 ### 令牌
 
-- 24 位十六进制，存在 preferences，**不会变**
-- 但**换包名 / 换版本会变**（各版本 preferences 独立）
-- 读法：`hdc shell cat /data/app/el2/100/base/com.starpivot.hdctool.xs/haps/entry/preferences/starpivot` → 正则 `[0-9a-f]{24}`
+- **1.2.7.33 起是 32 位十六进制**（CSPRNG 生成）；1.2.7.32 及更早是 24 位。两种都认：正则 `[0-9a-f]{24,32}`
+- 存在**应用级 files**（不再是 preferences）：`/data/app/el2/100/base/<包名>/files/api-config.json` 的 `token` 字段
+- **换包名 / 换版本会变**（各版本数据独立）；1.2.7.33 起弱令牌（历史默认值 / 过短 / 全同字符）会被自动换成新的 32 位
+- 读法：`hdc shell cat /data/app/el2/100/base/com.starpivot.hdctool.xs/files/api-config.json`
 
 ### 鉴权规则
 
 | 端点 | 需要 token |
 |---|---|
-| `/v1/ping` | ❌ 不用 |
+| `/v1/ping`（仅回环 127.0.0.1，默认） | ❌ 不用，返回 `ok/service/version/port/broker/keepAlive` |
+| `/v1/ping`（**开了「局域网访问」= 0.0.0.0 时**） | ❌ 免 token，但**只回** `{"ok":true,"service":"starpivot"}`；要全字段必须带 token |
 | 其余全部 | ✅ 必须，否则 **401** |
 
 > ⚠️ `ping` 通 ≠ 能用。`ping` 和 `capabilities` 是纯 JS 计算，通道卡死时照样返回 `ok:true`。
 > **判断真可用，要测 `/v1/shell`。**
+
+> 💡 **`ping` 的 `keepAlive` 字段从 1.2.7.33 起才有意义**：
+> `"dataTransfer"` = 后台托管已挂上长时任务；`""` = 没挂上（前台模式，或申请失败）。
+> 判断后台是不是真的被托管，看这个字段比看进程列表可靠。
 
 ---
 
@@ -1368,10 +1374,12 @@ hilog resource_schedule_service/SUSPEND_MANAGER:
 | 场景 | 该怎么做 |
 |---|---|
 | 只是在星枢内点几下、偶尔切出去 < 15s | 开着「系统后台保活」即可 |
-| 要在微信/设置/其它 App 里连续停留 > 20s | **先点「中枢」页「激活后台」**，由 `HeadlessWorker` 独立进程托管 `18790` |
+| 要在微信/设置/其它 App 里连续停留 > 20s | **先点「中枢」页「激活后台」**，由 `entry_worker` 独立进程托管 `18790` |
 | 收到「系统已撤回长时保活」 | 重新点一次「系统后台保活」开关，或直接「激活后台」 |
 
-> 「激活后台」后 `keepAlive` 字段为空是**正常的**——worker 不申请长时任务，靠独立进程规避主进程冻结。
+> ⚠️ **1.2.7.33 起「激活后台」的形态变了**（详见附录 G）：
+> 主界面会**自己退出**，由随包的 `entry_worker`（无窗口 UIAbility + `dataTransfer` 长时任务）接管 18790。
+> 激活成功后 `keepAlive` 应当变成 `"dataTransfer"`——**空串才是不正常**（只有旧版才恒为空）。
 
 ---
 
@@ -1514,6 +1522,98 @@ const trustRoot: boolean = /9568257|pkcs7|verify\s+pkcs7/i.test(insOut);  // 认
 > debug 包内嵌 worker → `kind=debug / dist=（未声明）` → **放行，命令带 `-d`**。
 
 ---
+
+## 附录 G：1.2.7.33 真机实测结论（2026-12-11，VYG-AL30 / 7.0.0.130）
+
+> 这一节全部来自真机，不是推断。凡与上文冲突，以本节为准。
+
+### G1 激活后台的时序（变了）
+
+| 时刻 | 发生什么 |
+|---|---|
+| t=0 | 点「激活后台」：主界面**先让出 18790**（`api.stop()`） |
+| t≈0.4s | 主界面自己 `terminateSelf()` 退出（这是正常退出，不是崩溃） |
+| t≈3s | 随包 `entry_worker` 的 `WorkerAbility` 启动，读配置 → bind 18790 |
+| t≈3–4s | 可以正常调接口；`/v1/ping` 的 `keepAlive` 应变为 `"dataTransfer"` |
+
+**所以：点完激活不要立刻发请求，等 3~4 秒**（或轮询 ping 到 `keepAlive` 非空）。
+
+### G2 判活只认 `/v1/ping`，**绝不要用 `aa start` 探活**
+
+`aa start ... WorkerAbility` 命中已存在实例时会走热重建：**停旧 core → 等它退净 → 重建**，
+期间 18790 会中断 **0.3~2 秒**。拿它当心跳会把服务反复打断。
+
+```bash
+# ✅ 正确
+curl -s -X POST http://127.0.0.1:18790/v1/ping -d '{}'
+# ❌ 错误：不要用它做“确保在跑”
+hdc shell aa start -b <包名> -a WorkerAbility -m entry_worker
+```
+
+### G3 连接被拒要重试
+
+切换/重建窗口内会出现 `connection refused`。按 **500ms × 2 次** 重试即可，不要直接判「网关挂了」。
+
+### G4 系统限制：主界面一退出，sceneboard 会清整包进程
+
+真机日志：
+
+```
+Kill Reason:ClearSession ... callingProcessName=com.ohos.sceneboard ... bundleName=com.starpivot.hdctool.xs
+```
+
+主界面 Ability 终止后，桌面（sceneboard）会把这个包的**所有**进程清掉，连刚起的 `:worker` 一起杀。
+所以顺序必须是「**先退主界面，延时再起 worker**」——1.2.7.33 已内置 3 秒延时，不要自己改成 0。
+
+### G5 长时任务 10 分钟判据：实测未触发
+
+`dataTransfer` 每 5 分钟更新一次通知。真机连续运行 >10 分钟：心跳持续推进、无 `reason=12/4`、
+`ping` 正常。若要确认，看 hilog：
+
+```
+[SP-WORKER] 长时任务被系统撤回：id=… reason=…   ← 出现才说明被撤
+reason 12=进度未更新  4=速率过低  11=违规使用  1=用户划掉通知
+```
+
+### G6 并发上限：>4 返回 503 是**设计**
+
+网关内部串行队列，`pending >= 4` 时立即 `503 {"code":503,"error":"gateway busy"}`。
+实测：`ui/dump` 并发 8 → 4 成功 + 4×503；`ping` 并发 50 全通（p95 ≈ 89ms）。
+**别把这当成故障**；大响应请串行 2~3 并发。
+
+### G7 热点保活：现在能自证
+
+状态文件里两个字段：
+
+| 字段 | 含义 |
+|---|---|
+| `hotspotRounds` | 已尝试轮数（每 45 秒一轮） |
+| `hotspotOk` | 其中成功的轮数 |
+| `hotspotPeer` | 最近一次 ping 通的对端（正常应为 `172.17.11.2`） |
+
+真机实测：修复后 `hotspotRounds:14 / hotspotOk:14 / hotspotPeer:172.17.11.2`。
+**修之前是 `1/0`** —— 原因是设备侧 shell 会把命令回显，而哨兵写在命令里被回显命中，
+导致 `KA_0` 永远匹配不到。现在 `hotspotOk` 不再上涨就说明对端真的不可达（热点没开/容器没起）。
+
+> ⚠️ 系统在**没有客户端连热点**时会自动关热点，这不是应用能对抗的；保活只在「有设备连着」时有效。
+
+### G8 心跳是什么（排查用）
+
+worker 每 **2 秒**把一份 JSON 写到：
+
+```
+/data/app/el2/100/base/<包名>/files/background-status.json
+```
+
+| 字段 | 含义 |
+|---|---|
+| `heartbeatAt` | 最后写入时刻；主界面看**6 秒内**有更新 = 在线 |
+| `running` / `serving` / `state` | 在跑 / 端口已绑 / serving·waiting·error·finished |
+| `round` | 本轮实例标识，防止旧进程的心跳被当成本轮成功 |
+| `port` / `servedCount` / `channel` | 监听端口 / 已服务数 / local·pc·none |
+| `hotspot*` | 见 G7 |
+
+**典型故障**：`running=true` 但 `heartbeatAt` 不再推进 = 进程被系统冻结（事件循环停摆，文件写不动）。
 
 ## 踩坑清单
 
