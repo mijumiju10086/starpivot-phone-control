@@ -19,7 +19,8 @@
 ## 快速开始
 
 1. 在手机上装星枢（[下载](https://github.com/XiotenStellar67/StarPivot/releases)）
-2. 打开 App → 「接口」页 → 打开「HTTP 网关」→ 复制令牌
+2. 打开 App → 「中枢」页 → 打开「HTTP 网关」→ 复制令牌
+   （1.2.7.31 起只剩「中枢 / 终端 / 接入AI / 关于」四栏，网关相关全在「中枢」）
 3. 按 `SKILL.md` 附录 A 的 30 秒上手代码调用
 
 ## 这个技能能做什么
@@ -41,6 +42,8 @@
 - **虚拟屏不可用**：`ACCESS_VIRTUAL_SCREEN` 属 `system_basic`，个人开发者签不出来
 - **`/v1/shell` 默认关闭**：需在 App 里手动打开
 - **串行队列**：客户端超时必须 ≥ 服务端档位，否则会把网关堵死（详见 `SKILL.md`）
+- **并发 >4 返回 503**：这是设计（`pending >= 4` 快速拒绝），不是故障；大响应请串行 2~3 并发
+- **别用 `aa start` 探活**：会触发 worker 重建、服务中断 0.3~2 秒；只认 `/v1/ping`
 
 ## 文件
 
@@ -50,7 +53,9 @@
 ## 上游
 
 - 应用仓库：https://github.com/XiotenStellar67/StarPivot
-- 对应版本：**1.2.7.30+**（包名 `com.starpivot.hdctool.xs`）
+- 对应版本：**1.2.7.33+**（包名 `com.starpivot.hdctool.xs`）
+  - 1.2.7.33 起后台托管改为随包分发的 `entry_worker` 模块（无窗口 UIAbility + `dataTransfer` 长时任务）
+  - 点「激活后台」后**主界面会自己退出**，约 3 秒后由独立进程接管 18790；详见 `SKILL.md` 附录 G
 
 ## 使用方式
 
