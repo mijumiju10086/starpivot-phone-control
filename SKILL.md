@@ -1265,6 +1265,9 @@ def goto_setting(phone, name):
 > `capture` / `device/memory` / `screen/wake`，请求在服务端仍占着串行队列，客户端已断开，
 > 结果 **18790 变成「TCP connect 成功但不回任何 HTTP」，30 分钟不自愈**，只能靠重启星枢恢复。
 > 记住：worker 是**串行队列**，一个卡住的请求会堵住后面全部请求。
+>
+> 冻结（`sleep(10)` 实测 34/163 秒）与性能基线见 **附录 H**；完整实测数据见
+> `references/dsh-go-container-and-ops-lessons.md`。
 
 ### 探测的正确姿势（别把网关打坏）
 
@@ -1614,6 +1617,105 @@ worker 每 **2 秒**把一份 JSON 写到：
 | `hotspot*` | 见 G7 |
 
 **典型故障**：`running=true` 但 `heartbeatAt` 不再推进 = 进程被系统冻结（事件循环停摆，文件写不动）。
+
+## 附录 H：实战运维（冻结判定 / 自指死锁 / 基线）
+
+> 全部来自真机实测。完整原始数据见 `references/dsh-go-container-and-ops-lessons.md`。
+
+### H1 先判「是不是被冻结了」——5 秒判定法
+
+纯本地计时，不碰网络：
+
+```python
+import time
+t = time.time(); time.sleep(10); print(time.time() - t)
+```
+
+| 结果 | 含义 |
+|---|---|
+| 10.0 秒 | 正常 |
+| 34 秒 / 163 秒 | **进程被系统挂起过**（不仅仅"慢"） |
+
+**三个症状同时出现即可判定冻结**：
+1. 命令发出去没反应；
+2. 切回调用方界面，积压的命令瞬间一起执行；
+3. 用户在目标 App 那边看着「什么都没发生」。
+
+**它会间歇发生**（实测 12-06/07 正常、12-08 上午卡、12-10 又卡、12-11 消失）。
+**别因为「昨天好好的」就排除冻结。**
+
+已经排除的假设（不要再绕回去）：内存不足、热点/WiFi 断、`uitest` 坏了、目标 App 卡、常驻通知被划掉。
+
+### H2 绝不用网关去操作星枢自己
+
+用 `/v1/shell` 发 `aa start <星枢包名>` 想看它界面 —— **三次都把网关当场搞死**：
+网关正在处理这条命令，而命令要重启网关本身 = 自指死锁。
+
+- ❌ `aa start` / `aa force-stop` 星枢自己
+- ❌ 用点击去点星枢自己的按钮
+- ✅ 让用户手动切过去，自己只读 UI 树
+
+### H3 两套通道各管一段
+
+| 通道 | 环境 | 能做 | 不能做 |
+|---|---|---|---|
+| 星枢 `/v1/shell` | 鸿蒙 uid=2000 | `uitest` / `aa` / `bm` / 文件 / 截屏 | 看不到容器里的安卓文件系统；不能给安卓 App 授权 |
+| 安卓侧 `android_shell` | Shizuku / ADB | `pm` / `appops` / `am` / `dumpsys` | 碰不到鸿蒙原生应用 |
+
+例：要让文件管理器读 `Android/data`，只能走安卓侧 `pm grant` / `appops set`；**星枢做不到**。
+
+### H4 重应用冷启：轮询前台，别固定 sleep
+
+中国移动冷启实测 **10~40 秒**，内存紧张时更久，且 **pid 会变**。
+
+```python
+for i in range(12):
+    time.sleep(4)
+    if foreground(dump()) == BUNDLE:
+        break
+```
+
+**前台判据**：`dumpLayout` 的 JSON 里文档顺序就是 z-order，**第一个 `bundleName` 是前台**
+（桌面是 `com.ohos.sceneboard`）。
+
+### H5 性能基线（回归对比用，1.2.7.32 实测）
+
+| 操作 | 耗时 |
+|---|---|
+| ping / capabilities | 0.02 s |
+| device | 0.19 s |
+| shell ×8 | 0.06~0.08 s |
+| device/memory | 0.13 s |
+| process/list | 0.19 s |
+| app/list | 0.52 s |
+| ui/dump（≈97 KB） | 1.38 s |
+| capture（width=1000） | 1.41 s |
+
+**19 项验证清单**（新版本回归时跑一遍）：
+
+```
+ping / capabilities / device
+shell echo
+shell ×8（看抖动）
+device/memory、process/list
+app/list
+ui/dump
+capture width=1000
+截图后立刻再 ping + shell   ← 这条最有价值
+```
+
+**最后一条是核心判据**：截图之后 `ping` 不再是毫秒级，说明网关已经被拖住（该停手了）。
+
+### H6 最容易犯的六个误判
+
+| 你以为 | 真相 |
+|---|---|
+| 「服务端对令牌头大小写敏感」 | 网关卡死，两种写法都超时 —— 别在协议细节上编故事 |
+| 「截图接口有 bug」 | 客户端超时太短，把串行队列堵死了 |
+| 「热点关了所以断」 | 进程被系统冻结 |
+| 「悬浮窗压住前台」 | 用户切回来跟你说话，前台自然是调用方 |
+| 「要打开容器把调用方拉前台」 | 按 Home 就够，别多做 |
+| 缩略图量坐标直接点 | 少了 1.28 倍换算 |
 
 ## 踩坑清单
 
