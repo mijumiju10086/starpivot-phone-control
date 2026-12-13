@@ -1208,25 +1208,25 @@ def goto_setting(phone, name):
 
 | 端点 | body | 返回 | 载荷/耗时 |
 |---|---|---|---|
-| `/v1/ui/find` | `{"text":"WLAN"}`（文字或 id 片段） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
+| `/v1/ui/find` | `{"text":"WLAN"}` 或 `{"id":"createNote"}`（文字或 id 片段） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
 | `/v1/ui/act` | `{"steps":"tap 640 1400; key 2"}` | `{"ok":true,"done":[...],"view":{...}}` | ~700 B / ~1150ms |
-| `/v1/ui/dump` | `{"mode":"text"}` | 全量文字清单 | ~2 KB / ~820ms |
-| `/v1/ui/dump` | `{}` | 完整节点树 | ~240 KB / ~820ms |
+| `/v1/ui/dump` | `{"mode":"text"}` | 全量文字清单（不含 `checked` 和无文本按钮） | ~2 KB / ~820ms |
+| `/v1/ui/dump` | `{}` | 完整节点树（含 `checked`、无文本 FAB/图标 `bounds`） | ~240 KB / ~820ms |
 
-`steps` 语法：`tap X Y` / `key 1|2|18` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字`，分号分隔。
+`steps` 语法：`tap X Y` / `key 1|2|18|2054|2055` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字`，分号分隔。
 
 ### 屏幕（7）
 | 端点 | body |
 |---|---|
-| `/v1/screen/capture` | `{"width":1600,"height":0}` → base64 JPEG |
+| `/v1/screen/capture` | `{"width":720,"height":0}` → base64 JPEG（偶发 502 重试 3–4 次） |
 | `/v1/screen/tap` | `{"x":400,"y":800}` |
 | `/v1/screen/swipe` | `{"x1":400,"y1":2000,"x2":400,"y2":600,"duration":300}` |
-| `/v1/screen/key` | `{"key":"Back"}` 或 `{"key":3}` |
-| `/v1/screen/text` | `{"text":"内容"}` |
+| `/v1/screen/key` | `{"key":"Back"}` 或 `{"key":2}`（退格 `{"key":"2055"}`） |
+| `/v1/screen/text` | `{"text":"内容"}`（无焦点也会返回 ok:true，输入后必回读校验） |
 | `/v1/screen/wake` | `{}` |
 | `/v1/screen/unlock` | `{"pin":"1234"}`（pin 可省略，回落本机保存值） |
 
-键码：`3`=HOME `4`=BACK `187`=最近任务 `224`=电源 `66`=ENTER `67`=删除
+键码（鸿蒙 ≠ Android）：`1`=HOME `2`=BACK `18`=电源 `2054`=ENTER `2055`=退格删除（也可用键名 `Home`/`Back`/`Power`；**不要用 Android 的 3/4/66/67**）
 
 ### UI 树（1）
 `/v1/ui/dump` → 完整控件树（含 bounds）
@@ -1243,9 +1243,8 @@ def goto_setting(phone, name):
 >
 > **注意三点**：
 > 1. `bounds` 是**手机物理像素**，中心点 = `((x1+x2)//2, (y1+y2)//2)`，不用换算
-> 2. 树里**混着多个 bundle**（桌面、输入法、后台残留的 App），要用
->    `attributes.bundleName` 过滤——见「原则 6」
-> 3. 实测耗时 1.2–2.0s，比 `uitest dumpLayout`（3–5s）快，**优先用它**
+> 2. 树里只有极少数节点带 `bundleName`（实测 244 节点里仅 1 个），**切勿丢弃 `bundleName` 为空的子节点**（见「SP-FIX-BUNDLE-FILTER」）；找控件优先 `/v1/ui/find`
+> 3. 实测耗时 ~820ms，比 `uitest dumpLayout`（3–5s）快，**优先用它**
 
 ### Shell（1）
 /v1/shell` `{"cmd":"..."}` —— **默认关闭**，需在「中枢」页手动开
@@ -1796,6 +1795,12 @@ capture width=1000
 | 33 | **长任务链一步崩掉、后面全没跑** | 脚本里某步 `raise`，结果 78 步只跑完 12 步，还误判成「网关挂了」。**单步必须 try/except 包住，记 FAIL 继续，最后统一看汇总**（原则 10） |
 | 34 | **`sleep(2~3s)` 求稳反而把 5 分钟跑成 10 分钟** | 真机 78 步带 0.5 秒间隔只要 106 秒。间隔超过 1 秒纯属浪费，界面 0.4~0.6 秒就渲染完了 |
 | 35 | **「激活后台」报 9568322 `not trusted app source`，且三路重试全同一句** | 详见附录 F。这不是包坏了，是**内嵌 worker 的 profile 分发类型不对**：`app-distribution-type: app_gallery` 的包只能由应用市场安装，应用内 `bm install` 属侧载通道，必被拒。`-d` / `-d -u 100` 改变不了分发类型，所以三路输出一字不差。**先解 profile 看 distribution-type，再决定往哪查** |
+| 36 | **`mode:"text"` 找不到开关状态和无文本 FAB 按钮** | `mode:"text"` 不含 `checked` 属性且会略过无文本图标/FAB（比例估算容易偏差百余像素）。读开关或点 `+`/图标按钮需用完整 `dump {}` 或 `/v1/ui/find` 查 `id` |
+| 37 | **`/v1/screen/text` 无焦点也返回 `ok:true`** | 没激活输入框时静默空打。固定套路：点框 → `key 2055`（退格）清旧词 → `screen/text` → `dump` 校验输入框文本等于目标词后再提交 |
+| 38 | **连续切重应用后偶发「假死」** | 症状：截图能出图、dump 有节点，但点击全无反应。判据：点已知可跳转控件后 dump 不变；恢复：`app/stop` → `app/start` 冷重启 |
+| 39 | **红包/领券弹窗的 `✕` 不在右上角** | 常在弹窗**下方居中或外侧**；切勿误点「立即领取/全部收下」，点前先 `dump`/`capture` 确认无浮层遮住底层按钮 |
+| 40 | **`key 2`（BACK）偶发丢失** | 按下后若界面未变化应再补按一次；强制登录拦截只关弹层报 `BLOCKED` |
+| 41 | **内容流搜索前 3 条混入广告** | 视频/图文社区搜索列表前几条常带「广告/立即下载」标记，统计结果时需剔除 |
 
 ---
 
