@@ -67,46 +67,57 @@ steps 语法：
 
 ```python
 # 聊天发送：点框 → 等键盘弹出 → 清空 → 打字 → 实时找「发送」点击，一次往返完成
-call('/v1/ui/act', {'steps': 'tap 500 2600; wait 350; clear; text 你好在吗; taptext 发送'})
+# （注：QQ/微信输入法回车是换行而非发送，必须末尾 taptext 发送 或 tapid sendBtn）
+call('/v1/ui/act', {'steps': 'tap 500 2600; wait 350; clear; text 你好在吗; taptext 发送', 'waitMs': 600})
 
 # 搜索提交：点搜索框 → 等弹出 → 清空 → 输入并回车
 call('/v1/ui/act', {'steps': 'taptext 搜索; wait 350; clear; textenter 蓝牙耳机', 'waitMs': 800})
+```
+
+### QQ / 微信群聊发消息 3 步标准模板（目标 ≤ 4 次 HTTP 请求）
+
+```python
+# 第 1 步：拉起 QQ 并用 /v1/ui/wait 设备侧等首屏就绪（严禁自写 while ui/dump 死等！）
+call('/v1/app/start', {'bundle': 'com.tencent.mqq'})
+r_wait = call('/v1/ui/wait', {'anyText': ['搜索', '消息', '联系人'], 'timeout': 12000})
+
+# 第 2 步：一条 ui/act 完成「点搜索 → 等弹出 → 清空 → 输入群关键词 → 带回匹配结果」
+r_search = call('/v1/ui/act', {
+    'steps': 'taptext 搜索; wait 400; clear; text STAR; wait 600',
+    'waitMs': 600
+})
+# 从 r_search['view']['nodes'] 找出含目标群名的节点坐标 (gx, gy)，不要再单独 dump
+
+# 第 3 步：进群并把「点击进群 → 等打开 → 点底部输入框 → 输入 → 点发送」尽可能合成少轮次
+# 先点进群，拿到输入框与发送按钮真实坐标（或如果已知输入框位置可直接串联）
+r_chat = call('/v1/ui/act', {'steps': f'tap {gx} {gy}; wait 500', 'waitMs': 500})
+# 看 r_chat['view']['nodes'] 找输入框 (ix, iy) 与发送键 (sx, sy) 或 id='sendBtn'
+r_send = call('/v1/ui/act', {
+    'steps': f'tap {ix} {iy}; wait 350; clear; text TEST; wait 200; tapid sendBtn',
+    'waitMs': 600
+})
+# 若按钮文字是“发送”而不是 id='sendBtn'，把最后一步换成 taptext 发送
 ```
 
 可选顶层参数 `"waitMs": 600` 可覆盖结尾默认的 320ms 稳定等待。
 
 ---
 
-## 三、等界面就绪：轮询到稳定，绝不固定 sleep
+## 三、等界面就绪：一律用 `/v1/ui/wait`，严禁自写 `while ui/dump` 轮询
 
-**为什么**：实测微信要 **10.9 秒**、备忘录 **5.8 秒**，固定 `sleep(2.2)` 会读到空界面（只有 20 个节点）。
-
-```python
-def wait_ready(max_rounds=12):
-    prev, stable = -1, 0
-    for _ in range(max_rounds):
-        time.sleep(0.8)
-        n = len(call('/v1/ui/dump', {'mode': 'text'})['nodes'])
-        if n == prev and n > 15:
-            stable += 1
-            if stable >= 2:
-                return True
-        else:
-            stable = 0
-        prev = n
-    return False
-```
-
-**更省的做法**：直接 `find` 目标文字，命中即返回（`wait-text` 模式）：
+**为什么**：自己写 `for/while` 轮询 `/v1/ui/dump`（尤其是全量 `{}` 240KB）会让单次等启动耗掉 **40–73 秒**；而 `/v1/ui/wait` 在设备侧本地轮询，只回 1 次轻量结果，实测仅 **1–3 秒**。
 
 ```python
-def wait_text(q, timeout=15):
-    end = time.time() + timeout
-    while time.time() < end:
-        if call('/v1/ui/find', {'text': q}).get('count', 0) > 0:
-            return True
-        time.sleep(0.6)
-    return False
+def wait_ready(timeout=12000, min_nodes=12):
+    """设备侧等待界面节点数稳定（±1 容差），返回 view"""
+    r = call('/v1/ui/wait', {'timeout': timeout, 'minNodes': min_nodes})
+    return r.get('view', {})
+
+def wait_text(q, timeout=12000):
+    """设备侧等待目标文字或列表任一词出现：q 可为字符串或列表"""
+    body = {'anyText': q, 'timeout': timeout} if isinstance(q, list) else {'text': str(q), 'timeout': timeout}
+    r = call('/v1/ui/wait', body)
+    return r.get('found', False), r.get('view', {})
 ```
 
 ---
@@ -195,7 +206,7 @@ call('/v1/screen/capture', {'width': 720})     # ~990ms，143KB JPEG
 # 然后用视觉读图，不要试图 dump
 ```
 
-**点击降级三级**：`tap` → 失败就 `longClick` 等价（`act` 暂不支持，用两次 `tap` 间隔 100ms）→ 仍失败先 `swipe` 滚一下再重新 `find`。
+**点击降级三级**：`tap` → 失败就 `longtap X Y` / `doubletap X Y`（`ui/act` 与 `screen/tap` 均已支持）→ 仍失败先 `swipe` 滚一下再重新 `find`。
 
 ---
 
@@ -255,14 +266,14 @@ capture·shell·ui-dump 60s / memory 65s / install 80s / app-list 110s）。
 
 | 能力 | 结果 |
 |---|---|
-| `app/list` 查到 | ❌ 查不到 |
+| `app/list` 查到 | ❌ 查不到（因此运行在容器内时，别查 `app/list` 找自己切回） |
 | 桌面图标点击 | ✅ 可以（鸿蒙层） |
-| `ui/dump` | ❌ 只回状态栏 8 个节点 |
-| `screen/tap` / `hm_click` | ❌ 两条通道都不生效 |
+| `ui/dump` | ❌ 只回状态栏节点 |
+| `screen/tap` | ✅ 协调固定坐标（如 DSH Go 键盘弹出后发送箭头 `(1170, 1610)`）可触发，但无控件树只能靠实测坐标 |
 | `screen/text` | ✅ 可以（IME 通道） |
 | `screen/key` | ✅ 可以 |
 
-**所以：容器应用的"发送/确认"必须人点一次，之后它自己执行。**
+**容器内 AI 收尾规则**：任务完成后直接输出文本汇报即可，不要在 `app/list` 里遍历找卓易通包名切回（白耗时间）。
 
 ---
 
@@ -285,7 +296,7 @@ print(f'{time.time()-t0:.1f}s 得到 {len(wifi)} 条')   # 实测 ≈5.8s
 
 | ❌ 别这样 | ✅ 应该这样 |
 |---|---|
-| `sleep(2)` 后直接读界面 | 轮询到节点数稳定 / `wait_text` |
+| `sleep(2)` 后直接读界面，或自写 `while ui/dump` 死等 | **一律调 `/v1/ui/wait`**（`anyText` 或节点稳定 ±1） |
 | 用 `bundleName` 过滤子节点 | 用 `find` 按 text/id 找 |
 | 要求 `clickable=true` 才算可点 | 点文字节点 bounds 中心 |
 | 只看 `ok:true` 判启动成功 | 同时检查 `out` 里有没有 `error:` |
@@ -294,9 +305,9 @@ print(f'{time.time()-t0:.1f}s 得到 {len(wifi)} 条')   # 实测 ≈5.8s
 | 用 BACK 关弹窗 | 点弹窗按钮（红包弹窗 `✕` 常在下方居中/外侧） |
 | 6 线程并发压网关 | 最多 2–3 并发 |
 | 缓存上一次的坐标 | 每次操作前重新 `find`（键盘状态变化会挪位置） |
-| 点一次 dump 一次 | `act` 一次带回新界面 |
+| 点一次 dump 一次 / 每步单开一轮 | **`ui/act` 串联多步**（`tap; wait; clear; text; taptext`）一次带回 `view` |
 | 用 `mode:"text"` 读开关状态或无文本 FAB | 用完整 `dump {}` 读 `checked` 与 `bounds` |
-| `screen/text` 完直接点搜索 | 先点框激活焦点，输入后 `dump` 回读校验等于目标词 |
+| `screen/text` 完直接点搜索 | 搜索框用 `textenter`（或 `enter:true`）；聊天框回车是换行，末尾用 `taptext 发送` 或 `tapid sendBtn` |
 | 遇到假死硬点不重试 | 连续切换同类 App 无响应 → `app/stop` + `app/start` 冷重启 |
 
 ---
@@ -306,7 +317,7 @@ print(f'{time.time()-t0:.1f}s 得到 {len(wifi)} 条')   # 实测 ≈5.8s
 45 项横跨系统工具、电商/二手、本地生活/出行/金融、内容/AI/跨应用联动的实测结论（44 PASS / 1 强制登录预期 BLOCKED）：
 
 1. **`mode:"text"` 两个盲区**：看不到 `checked`（开关开/关状态），也会漏掉无文本 FAB/图标按钮（按截图比例换算容易偏百余像素）。读开关状态或定位无文本 `+`/图标键时，改用完整 `dump {}` 或 `/v1/ui/find` 查 `id`。
-2. **`screen/text` 无焦点会静默成功**：没有聚焦输入框时同样返回 `{"ok":true,"out":"No Error"}`。固定套路：`点搜索框 → 点输入框 → 若有旧词用 key 2055 连发清空或点清除 × → screen/text → dump 校验输入框文本 == 关键词 → 点搜索按钮（部分应用在软键盘右下角 SendButton）`。
+2. **`screen/text` 无焦点会静默成功**：没有聚焦输入框时同样返回 `{"ok":true,"out":"No Error"}`。固定套路：`tap 搜索框 → wait 350 → clear → text/textenter`（直接放进一次 `/v1/ui/act` 里，不要连发 `key 2055`；聊天框用 `taptext 发送` 或 `tapid sendBtn`，搜索框用 `textenter`）。
 3. **搜索入口三种常见形态**：① 顶部搜索框/右上放大镜图标；② 占位热词轮播卡片（不点进框直接点「搜索」会搜占位热词）；③ 底部弹出半屏输入面板。
 4. **应用「假死」自愈**：连续切换多个同类重应用后，偶发「`capture` 有图、`dump` 有节点、但点击全无反应」。判据：点已知可跳转元素后 `dump` 不变；恢复：`POST /v1/app/stop` → `POST /v1/app/start` 冷重启。
 5. **弹窗遮挡 & 广告剔除**：

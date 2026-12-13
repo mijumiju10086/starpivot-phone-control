@@ -3,7 +3,7 @@ name: starpivot-phone-control
 description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单，以及「一次思考跑一整段脚本」的提速方法论（真机 78 步 106 秒）。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上、手机端 AI 比电脑端慢时使用。
 license: MIT
 metadata:
-  version: 1.2.7.32-hdctool
+  version: 1.2.7.33-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
@@ -12,26 +12,27 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 # 星枢（StarPivot）手机控制技能
 
-> [!] 本版必读（2026-12-13 真机修订）
+> [!] 本版必读（2026-12-13 真机修订 · 提速硬规范）
 >
-> 下面 5 条都是**实测推翻了旧结论**，照旧写法会直接失败：
+> 下面 5 条都是**实测推翻了旧结论**，照旧写法会直接失败或慢 3–5 倍：
 >
-> | # | 旧写法（错） | 正确写法 | 依据 |
+> | # | 旧写法（错 / 慢） | 正确写法（快且稳） | 依据 |
 > |---|---|---|---|
 > | 1 | `key 3` 当 HOME、`key 4` 当 BACK | **`key 1` 当 HOME、`key 2` 当 BACK**<br>3/4 是 Android 编号，按下去**毫无反应** | 真机实测 |
 > | 2 | 用 `bundleName` 过滤子节点 | 见下方 `SP-FIX-BUNDLE-FILTER`；244 节点里只有 1 个带 bundleName | 真机实测 |
-> | 3 | 固定 `sleep(2)` 等界面 | 轮询到节点数稳定（微信要 10.9s、备忘录 5.8s） | 真机实测 |
-> | 4 | 点一次就 `dump` 一次验证 | 用 `/v1/ui/act` 一次带回新界面；用 `/v1/ui/find` 精确找控件 | 真机实测 |
-> | 5 | 「网关连不上」= 代码 bug | 多半是系统冻结（`freezer:/Frozen`），拉前台即恢复 | 真机实测 |
+> | 3 | `sleep(2)` 或自写 `while ui/dump` 轮询等界面 | **严禁自写 `while ui/dump` 循环**（实测白耗 49–73 秒）！一律改用 **`/v1/ui/wait`**（`{"anyText":["搜索","消息"]}` 或不传 text 等节点稳定 ±1） | HiLog 实测 |
+> | 4 | 点一次就 `dump` 一次、每步单开一轮对话 | **一条 `ui/act` 合并多步**（`{"steps":"taptext 搜索; wait 350; clear; text STAR; wait 500"}`）+ `/v1/ui/find` 精确找控件；减少模型往返次数（每次模型思考耗时 3–8 秒，占总耗时 82%） | HiLog 实测 |
+> | 5 | 聊天回车直接发消息 / 容器内查 `app/list` 切回 | **搜索框用 `textenter`（或 `enter:true`）直接提交；QQ/微信等聊天框回车是换行，必须在 `ui/act` 末尾加 `taptext 发送`（或 `tapid sendBtn`）**。若你在卓易通容器（如 DSH Go）里运行，容器 App 不在 `app/list` 内，别遍历找自己切回 | 真机实测 |
 >
-> **两个新文件，写脚本前先读**：
-> - `references/control-playbook.md` —— 正确写法模板（照着抄就能跑）
-> - `references/uitest-facts-and-cross-project-lessons.md` —— uitest 事实表 +
->   7 个 GitHub 同类项目的可借鉴做法
+> **两个必读模板文件，写脚本前先看**：
+> - `references/control-playbook.md` —— 正确写法硬模板（照着抄就能跑通，30–60 秒级完成）
+> - `references/uitest-facts-and-cross-project-lessons.md` —— uitest 事实表 + 7 个 GitHub 同类项目的可借鉴做法
 >
-> **两个新端点，能省一半时间**（每次往返 ≈ 8 秒模型思考）：
-> - `/v1/ui/find` `{"text":"WLAN"}` → 只回命中节点，**~113 B**（原 240 KB）
-> - `/v1/ui/act` `{"steps":"tap 640 1400; key 2"}` → 操作 + 回新界面，**一次往返**
+> **核心提速四件套**（把 240 KB 交互压成 < 2 KB、把 20 轮对话压成 2–4 次）：
+> - `/v1/ui/wait` `{"anyText":["搜索","消息"],"timeout":12000}` → 设备侧轮询等页面就绪（**1 次请求替代 10–20 次 `dump`**）
+> - `/v1/ui/find` `{"text":"WLAN"}`（或 `{"id":"sendBtn"}`）→ 只回命中节点，**~113 B**
+> - `/v1/ui/act` `{"steps":"tap 640 1400; wait 350; clear; text 你好; taptext 发送"}` → 多步连续执行 + 回新界面 `view`
+> - `/v1/ui/dump` `{"mode":"text"}` → 仅回带文字/`id`/可点击控件清单（**~2 KB**，非必要别用全量 `{}` 240 KB）
 
 
 ## 这是什么
