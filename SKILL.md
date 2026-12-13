@@ -12,6 +12,28 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 # 星枢（StarPivot）手机控制技能
 
+> [!] 本版必读（2026-12-13 真机修订）
+>
+> 下面 5 条都是**实测推翻了旧结论**，照旧写法会直接失败：
+>
+> | # | 旧写法（错） | 正确写法 | 依据 |
+> |---|---|---|---|
+> | 1 | `key 3` 当 HOME、`key 4` 当 BACK | **`key 1` 当 HOME、`key 2` 当 BACK**<br>3/4 是 Android 编号，按下去**毫无反应** | 真机实测 |
+> | 2 | 用 `bundleName` 过滤子节点 | 见下方 `SP-FIX-BUNDLE-FILTER`；244 节点里只有 1 个带 bundleName | 真机实测 |
+> | 3 | 固定 `sleep(2)` 等界面 | 轮询到节点数稳定（微信要 10.9s、备忘录 5.8s） | 真机实测 |
+> | 4 | 点一次就 `dump` 一次验证 | 用 `/v1/ui/act` 一次带回新界面；用 `/v1/ui/find` 精确找控件 | 真机实测 |
+> | 5 | 「网关连不上」= 代码 bug | 多半是系统冻结（`freezer:/Frozen`），拉前台即恢复 | 真机实测 |
+>
+> **两个新文件，写脚本前先读**：
+> - `references/control-playbook.md` —— 正确写法模板（照着抄就能跑）
+> - `references/uitest-facts-and-cross-project-lessons.md` —— uitest 事实表 +
+>   7 个 GitHub 同类项目的可借鉴做法
+>
+> **两个新端点，能省一半时间**（每次往返 ≈ 8 秒模型思考）：
+> - `/v1/ui/find` `{"text":"WLAN"}` → 只回命中节点，**~113 B**（原 240 KB）
+> - `/v1/ui/act` `{"steps":"tap 640 1400; key 2"}` → 操作 + 回新界面，**一次往返**
+
+
 ## 这是什么
 
 星枢是一个 HarmonyOS 应用，把系统的 **hdc shell（uid=2000，不是 root）** 能力封装成本机 HTTP 接口，让其他程序（AI / 脚本 / App）能操控手机。
@@ -390,7 +412,12 @@ class Phone:
                 return
             # 节点有两种形态：带 attributes 字典 / 扁平（text、bounds 直接挂节点上）
             a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
-            if bundles and a.get('bundleName') not in bundles:
+            # [SP-FIX-BUNDLE-FILTER] 实测：设置页 244 个节点里只有 1 个带 bundleName，
+            # 其余都是空串。原来的 `not in bundles` 会把空串判定为"不属于目标"，
+            # 于是 95% 的控件被跳过 —— 按本文原样写，几乎拿不到任何可点目标。
+            # 正确做法：空 bundleName 一律放行，只有"明确属于别的 App"才剪掉。
+            _bn = a.get('bundleName') or ''
+            if bundles and _bn and _bn not in bundles:
                 for c in n.get('children') or []:
                     walk(c)
                 return
@@ -802,7 +829,9 @@ class Phone:
                 return
             # 扁平 / 带 attributes 两种节点形态都要吃
             a = n.get('attributes') if isinstance(n.get('attributes'), dict) else n
-            if bundle and a.get('bundleName') != bundle:
+            # [SP-FIX-BUNDLE-FILTER] 同前：空 bundleName 必须放行，否则整棵树被剪空。
+            _bn = a.get('bundleName') or ''
+            if bundle and _bn and _bn != bundle:
                 for c in n.get('children') or []:
                     walk(c)
                 return
@@ -1174,6 +1203,17 @@ def goto_setting(phone, name):
 
 ### 探活
 `/v1/ping`（免 token，看 `broker` 字段）｜`/v1/capabilities`（能力清单）
+
+### UI 读取与操作（2026-12-13 新增，强烈推荐）
+
+| 端点 | body | 返回 | 载荷/耗时 |
+|---|---|---|---|
+| `/v1/ui/find` | `{"text":"WLAN"}`（文字或 id 片段） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
+| `/v1/ui/act` | `{"steps":"tap 640 1400; key 2"}` | `{"ok":true,"done":[...],"view":{...}}` | ~700 B / ~1150ms |
+| `/v1/ui/dump` | `{"mode":"text"}` | 全量文字清单 | ~2 KB / ~820ms |
+| `/v1/ui/dump` | `{}` | 完整节点树 | ~240 KB / ~820ms |
+
+`steps` 语法：`tap X Y` / `key 1|2|18` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字`，分号分隔。
 
 ### 屏幕（7）
 | 端点 | body |

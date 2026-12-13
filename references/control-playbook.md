@@ -1,0 +1,281 @@
+# 操控范式（照着写就能跑通）
+
+> 这是**唯一推荐写法**的合集。每条都对应一次真实失败，不是凭空设计。
+> 环境：星枢 1.2.7.33+，本机回环 `127.0.0.1:18790`。
+
+---
+
+## 零、先记住四个新端点能省一半时间
+
+| 端点 | 用途 | 载荷 | 耗时 |
+|---|---|---|---|
+| `POST /v1/ui/find` `{"text":"WLAN"}` | **找一个控件**，只回命中节点 | **~113 B** | ~700ms |
+| `POST /v1/ui/act` `{"steps":"tap 640 1400; key 2"}` | **做一串操作 + 带回新界面** | ~700 B | ~1150ms |
+| `POST /v1/ui/dump` `{"mode":"text"}` | 全量文字清单 | ~2 KB | ~820ms |
+| `POST /v1/ui/dump` `{}` | 完整树（只在需要结构时用） | ~240 KB | ~820ms |
+
+**关键换算**：模型每多一次往返 ≈ 多 8 秒思考。所以：
+
+```
+老写法： tap(450ms) + dump(820ms) = 2 次往返 ≈ 17 秒体感
+新写法： act("tap x y")           = 1 次往返 ≈ 9 秒体感
+```
+
+---
+
+## 一、主循环：find → act → 从返回值判断
+
+```python
+# 找控件
+r = call('/v1/ui/find', {'text': 'WLAN'})
+hit = r['nodes'][0]                      # {'t':'WLAN','x':363,'y':1466,'ty':'Text','id':'wifi_entry.title'}
+
+# 做动作 + 立刻拿新界面
+r2 = call('/v1/ui/act', {'steps': f"tap {hit['x']} {hit['y']}"})
+view = r2['view']                        # 已经是新界面，不用再 dump
+texts = [n['t'] for n in view['nodes']]
+```
+
+**不要写**：`tap` 一次 → `dump` 一次 → 再 `tap` → 再 `dump`。往返直接翻倍。
+
+---
+
+## 二、多步串联：一条 steps 干掉一串操作
+
+```python
+# 返回两级 + 回桌面，一次调用
+call('/v1/ui/act', {'steps': 'key 2; key 2; key 1'})
+
+# 滚动后点某个坐标
+call('/v1/ui/act', {'steps': 'swipe 640 2200 640 900; tap 640 1200'})
+```
+
+steps 语法：
+
+| 写法 | 含义 |
+|---|---|
+| `tap X Y` | 点击 |
+| `key 1` / `key 2` / `key 18` | HOME / BACK / POWER |
+| `swipe X1 Y1 X2 Y2 [速度]` | 滑动，速度 200–40000 |
+| `text 一段文字` | 输入（吃掉该步剩余全部内容） |
+
+---
+
+## 三、等界面就绪：轮询到稳定，绝不固定 sleep
+
+**为什么**：实测微信要 **10.9 秒**、备忘录 **5.8 秒**，固定 `sleep(2.2)` 会读到空界面（只有 20 个节点）。
+
+```python
+def wait_ready(max_rounds=12):
+    prev, stable = -1, 0
+    for _ in range(max_rounds):
+        time.sleep(0.8)
+        n = len(call('/v1/ui/dump', {'mode': 'text'})['nodes'])
+        if n == prev and n > 15:
+            stable += 1
+            if stable >= 2:
+                return True
+        else:
+            stable = 0
+        prev = n
+    return False
+```
+
+**更省的做法**：直接 `find` 目标文字，命中即返回（`wait-text` 模式）：
+
+```python
+def wait_text(q, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        if call('/v1/ui/find', {'text': q}).get('count', 0) > 0:
+            return True
+        time.sleep(0.6)
+    return False
+```
+
+---
+
+## 四、找控件：text 和 id 双匹配
+
+**为什么**：图标按钮**没有 text**，只有 id。
+
+| 控件 | text | id |
+|---|---|---|
+| 新建笔记 | 空 | `createNote` |
+| 计算器数字键 | 空 | `keyCode_7` |
+| 更多 | 空 | `more` |
+| 搜索 | 空 | `searchComponent` |
+
+```python
+def find_any(*keys):
+    for k in keys:
+        r = call('/v1/ui/find', {'text': k})
+        if r.get('count', 0) > 0:
+            return r['nodes'][0]
+    return None
+
+# 用法：找"新建"，文字和 id 都试
+btn = find_any('新建', 'create', 'createNote')
+```
+
+**注意**：`clickable=true` 大多在**没有文字的容器节点**上（设置页 244 节点里"有文字且 clickable" = 0）。
+所以**不要要求 clickable**，直接点文字节点/容器的 bounds 中心。
+
+---
+
+## 五、启动应用：三步走，别信 ok:true
+
+```python
+def start_app(bundle):
+    # 1) 干净首页：先停再启（已运行的应用，start 只是拉前台，不重置页面）
+    call('/v1/app/stop', {'bundle': bundle})
+    time.sleep(1)
+    # 2) 启动，ability 不要传（网关会自动解析 + 四段回退）
+    r = call('/v1/app/start', {'bundle': bundle})
+    # 3) 判成功必须看 out，code=0 只代表 hdcd 通道正常
+    if 'error:' in (r.get('out') or '').lower():
+        raise RuntimeError('启动失败：' + r.get('out', '')[:120])
+    wait_ready()
+```
+
+**`ok:true` 陷阱**：`aa start` 失败时仍返回 `{"ok":true,"code":0,"out":"error: failed..."}`。
+
+---
+
+## 六、弹窗：每次启动后先扫一遍
+
+```python
+POPUP_WORDS = ['知道了', '允许', '同意', '确定', '好的', '以后再说', '暂不',
+               '跳过', '我知道了', '始终允许', '仅在使用中允许', '不使用']
+
+def clear_popups(rounds=3):
+    for _ in range(rounds):
+        hit = find_any(*POPUP_WORDS)
+        if not hit:
+            return
+        call('/v1/ui/act', {'steps': f"tap {hit['x']} {hit['y']}"})
+        time.sleep(1.1)
+```
+
+实测：信息 App 启动后弹「知道了」，点掉前只有 10 节点，点掉后 52 节点。
+
+**⚠️ 关弹窗不要用 BACK** —— BACK 会销毁对话框/Activity，可能丢数据。用点按钮或上滑收起。
+
+---
+
+## 七、ArkWeb 页面：直接截图，别指望 dump
+
+淘宝 / 闲鱼 / 拼多多 / 京东的搜索结果页是 ArkWeb 渲染：
+
+| 现象 | 后果 |
+|---|---|
+| `ui/dump` 几乎没有文本 | 读不到商品名 |
+| 价格被拆成 `￥` / `39` / `.89` 多个节点 | 拼不回去 |
+| 按钮 `clickable=false`，坐标 click 被吞 | 点了没反应 |
+
+```python
+# 正确做法：搜索之后直接截图
+call('/v1/screen/capture', {'width': 720})     # ~990ms，143KB JPEG
+# 然后用视觉读图，不要试图 dump
+```
+
+**点击降级三级**：`tap` → 失败就 `longClick` 等价（`act` 暂不支持，用两次 `tap` 间隔 100ms）→ 仍失败先 `swipe` 滚一下再重新 `find`。
+
+---
+
+## 八、错误恢复
+
+### 网关静默超时（不是 503）
+
+**症状**：`ping` 完全没响应，心跳停住。
+
+**先判冻结**：
+```bash
+cat /proc/<worker_pid>/cgroup     # 看到 1:freezer:/Frozen 即冻结
+```
+
+| 状态 | 处理 |
+|---|---|
+| `Frozen` | `aa start -b com.starpivot.hdctool.xs -a WorkerAbility -m entry_worker` 拉前台，2 秒内 `Thawed` |
+| `Thawed` 但仍无响应 | 端口堆积：`netstat -tnp \| grep 18790` 若 `Recv-Q` 持续增长，重启 worker |
+
+**根因**：锁屏/长时间无前台，系统会冻结进程（`dataTransfer` 长时任务挡不住）。
+冻结期间进程**没被杀**（实测存活 >1 小时），只是暂停。
+
+### `502` / 截图失败
+
+`/v1/screen/capture` 高频调用会偶发 502。标准重试：
+
+```python
+def capture(retries=4):
+    for i in range(retries):
+        try:
+            r = call('/v1/screen/capture', {'width': 720})
+            if r: return r
+        except Exception:
+            pass
+        time.sleep(0.8 * (i + 1))
+    raise RuntimeError('截图连续失败')
+```
+
+### 并发上限
+
+服务端是**串行队列**，`pending >= 4` 直接回 `503 gateway busy`（设计如此）。
+
+| 并发 | 实测成功率 |
+|---|---|
+| 2 线程 | 100% |
+| 3 线程 | 100% |
+| 6 线程 | 28.9%（全是 503） |
+
+**结论：重端点最多 2–3 并发。** 客户端超时一律 ≥ 服务端档位（ping 10s / 默认 30s /
+capture·shell·ui-dump 60s / memory 65s / install 80s / app-list 110s）。
+
+---
+
+## 九、容器应用（卓易通里的 Android App）
+
+以 DSH Go 为例：
+
+| 能力 | 结果 |
+|---|---|
+| `app/list` 查到 | ❌ 查不到 |
+| 桌面图标点击 | ✅ 可以（鸿蒙层） |
+| `ui/dump` | ❌ 只回状态栏 8 个节点 |
+| `screen/tap` / `hm_click` | ❌ 两条通道都不生效 |
+| `screen/text` | ✅ 可以（IME 通道） |
+| `screen/key` | ✅ 可以 |
+
+**所以：容器应用的"发送/确认"必须人点一次，之后它自己执行。**
+
+---
+
+## 十、一个完整例子（跑通只需 6 秒）
+
+```python
+# 目标：打开设置 → 进 WLAN → 读出 WiFi 名
+t0 = time.time()
+start_app('com.huawei.hmos.settings')          # 停止+启动+等到稳定
+clear_popups()
+hit = find_any('WLAN')                          # find：113 字节
+r = call('/v1/ui/act', {'steps': f"tap {hit['x']} {hit['y']}"})
+wifi = [n['t'] for n in r['view']['nodes'] if n['t']]
+print(f'{time.time()-t0:.1f}s 得到 {len(wifi)} 条')   # 实测 ≈5.8s
+```
+
+---
+
+## 十一、反面清单（这些写法都踩过坑）
+
+| ❌ 别这样 | ✅ 应该这样 |
+|---|---|
+| `sleep(2)` 后直接读界面 | 轮询到节点数稳定 / `wait_text` |
+| 用 `bundleName` 过滤子节点 | 用 `find` 按 text/id 找 |
+| 要求 `clickable=true` 才算可点 | 点文字节点 bounds 中心 |
+| 只看 `ok:true` 判启动成功 | 同时检查 `out` 里有没有 `error:` |
+| `key 3` 当 HOME、`key 4` 当 BACK | **`key 1` 当 HOME、`key 2` 当 BACK** |
+| 电商结果页 dump 读商品 | 截图 + 视觉 |
+| 用 BACK 关弹窗 | 点弹窗按钮 |
+| 6 线程并发压网关 | 最多 2–3 并发 |
+| 缓存上一次的坐标 | 每次操作前重新 `find`（键盘状态变化会挪位置） |
+| 点一次 dump 一次 | `act` 一次带回新界面 |
