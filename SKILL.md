@@ -1208,12 +1208,12 @@ def goto_setting(phone, name):
 
 | 端点 | body | 返回 | 载荷/耗时 |
 |---|---|---|---|
-| `/v1/ui/find` | `{"text":"WLAN"}` 或 `{"id":"createNote"}`（文字或 id 片段） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
-| `/v1/ui/act` | `{"steps":"tap 640 1400; key 2"}` | `{"ok":true,"done":[...],"view":{...}}` | ~700 B / ~1150ms |
-| `/v1/ui/dump` | `{"mode":"text"}` | 全量文字清单（不含 `checked` 和无文本按钮） | ~2 KB / ~820ms |
-| `/v1/ui/dump` | `{}` | 完整节点树（含 `checked`、无文本 FAB/图标 `bounds`） | ~240 KB / ~820ms |
+| `/v1/ui/find` | `{"text":"WLAN"}` 或 `{"id":"createNote"}`（匹配 text/originalText/description/hint/id） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
+| `/v1/ui/act` | `{"steps":"tap 640 1400; wait 450; text 你好","waitMs":600}` | `{"ok":true,"done":[...],"view":{...}}` | ~700 B / ~1150ms |
+| `/v1/ui/dump` | `{"mode":"text"}` | 文字+语义标签+可点图标 `id` 清单（不含 `checked`） | ~2 KB / ~820ms |
+| `/v1/ui/dump` | `{}` | 完整节点树（含 `checked`、所有布局容器 `bounds`） | ~240 KB / ~820ms |
 
-`steps` 语法：`tap X Y` / `key 1|2|18|2054|2055` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字`，分号分隔。
+`steps` 语法：`tap X Y` / `key 1|2|18|2054|2055` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字` / `wait MS`（50–5000ms），分号分隔；`waitMs` 可调结尾等待（0–5000ms，默认 320）。
 
 ### 屏幕（7）
 | 端点 | body |
