@@ -9,9 +9,10 @@
 
 | 端点 | 用途 | 载荷 | 耗时 |
 |---|---|---|---|
-| `POST /v1/ui/find` `{"text":"WLAN"}`（或 `{"id":"createNote"}`） | **找一个控件**，只回命中节点 | **~113 B** | ~700ms |
-| `POST /v1/ui/act` `{"steps":"tap 640 1400; key 2"}` | **做一串操作 + 带回新界面** | ~700 B | ~1150ms |
-| `POST /v1/ui/dump` `{"mode":"text"}` | 全量文字清单（不含 `checked` 和无文本按钮） | ~2 KB | ~820ms |
+| `POST /v1/ui/find` `{"text":"WLAN"}`（或 `{"id":"createNote"}`） | **找一个控件**，匹配 text/description/hint/id | **~113 B** | ~700ms |
+| `POST /v1/ui/act` `{"steps":"tap 640 1400; wait 400; clear; text 你好"}` | **做一串操作 + 带回新界面** | ~700 B | ~1150ms |
+| `POST /v1/ui/wait` `{"text":"WLAN","timeout":10000}` | **设备侧轮询等控件或等稳**（不传 text 等节点数稳定） | ~150 B–2 KB | 按需 |
+| `POST /v1/ui/dump` `{"mode":"text"}` | 文字+语义标签+可点图标 `id` 清单（不含 `checked`） | ~2 KB | ~820ms |
 | `POST /v1/ui/dump` `{}` | 完整树（读开关 `checked`、无文本 FAB/图标用） | ~240 KB | ~820ms |
 
 **关键换算**：模型每多一次往返 ≈ 多 8 秒思考。所以：
@@ -54,11 +55,12 @@ steps 语法：
 
 | 写法 | 含义 |
 |---|---|
-| `tap X Y` | 点击 |
+| `tap X Y` / `longtap X Y` / `doubletap X Y` | 点击 / 长按（ArkWeb 吞点击降级用）/ 双击 |
+| `clear` | 清空当前聚焦输入框（Ctrl+A + Delete，替代连发 30 次退格） |
 | `key 1` / `key 2` / `key 18` / `key 2055` | HOME / BACK / POWER / 退格 |
 | `swipe X1 Y1 X2 Y2 [速度]` | 滑动，速度 200–40000 |
 | `text 一段文字` | 输入（吃掉该步剩余全部内容） |
-| `wait MS` | 步间等待（50–5000ms，合并「点框→等弹出→输入」为 1 次调用） |
+| `wait MS` | 步间等待（50–5000ms，合并「点框→等弹出→清空→输入」为 1 次调用） |
 
 可选顶层参数 `"waitMs": 600` 可覆盖结尾默认的 320ms 稳定等待。
 
