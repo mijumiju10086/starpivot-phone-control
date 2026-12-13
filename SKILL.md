@@ -1210,11 +1210,11 @@ def goto_setting(phone, name):
 |---|---|---|---|
 | `/v1/ui/find` | `{"text":"WLAN"}` 或 `{"id":"createNote"}`（匹配 text/originalText/description/hint/id） | `{"ok":true,"count":1,"nodes":[{t,x,y,ty,c,id}]}` | **~113 B** / ~700ms |
 | `/v1/ui/act` | `{"steps":"tap 640 1400; wait 400; clear; text 你好","waitMs":600}` | `{"ok":true,"done":[...],"view":{...}}` | ~700 B / ~1150ms |
-| `/v1/ui/wait` | `{"text":"WLAN","timeout":10000}`（不传 text 则等到节点数稳定） | `{"ok":true,"found":true,"elapsedMs":...,"view":{...}}` | ~150 B–2 KB |
+| `/v1/ui/wait` | `{"text":"WLAN","timeout":10000}` 或 `{"anyText":["发送","搜索"]}`（不传 text 则等到节点数稳定 ±1） | `{"ok":true,"found":true,"elapsedMs":...,"view":{...}}` | ~150 B–2 KB |
 | `/v1/ui/dump` | `{"mode":"text"}` | 文字+语义标签+可点图标 `id` 清单（不含 `checked`） | ~2 KB / ~820ms |
 | `/v1/ui/dump` | `{}` | 完整节点树（含 `checked`、所有布局容器 `bounds`） | ~240 KB / ~820ms |
 
-`steps` 语法：`tap X Y` / `longtap X Y` / `doubletap X Y` / `clear` / `key 1\|2\|18\|2054\|2055` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字` / `wait MS`（50–5000ms），分号分隔；`waitMs` 可调结尾等待（0–5000ms，默认 320）。
+`steps` 语法：`tap X Y` / `longtap X Y` / `doubletap X Y` / `taptext 文本` / `tapid 控件id` / `clear` / `key 1\|2\|18\|2054\|2055` / `swipe X1 Y1 X2 Y2 [速度]` / `text 一段文字` / `textenter 一段文字` / `wait MS`（50–5000ms），分号分隔；`waitMs` 可调结尾等待（0–5000ms，默认 320）。`taptext`/`tapid` 在设备端实时查控件并点击（未命中 250ms 后重扫一次），适合打字后直接点击「发送/搜索」。
 
 ### 屏幕（7）
 | 端点 | body |
@@ -1223,7 +1223,7 @@ def goto_setting(phone, name):
 | `/v1/screen/tap` | `{"x":400,"y":800}`（可选 `"type":"long"` 长按 / `"double"` 双击） |
 | `/v1/screen/swipe` | `{"x1":400,"y1":2000,"x2":400,"y2":600,"duration":300}` |
 | `/v1/screen/key` | `{"key":"Back"}` 或 `{"key":2}`（退格 `{"key":"2055","count":10}`；也支持组合键 `"2072 2017"`） |
-| `/v1/screen/text` | `{"text":"内容","clear":true}`（`clear:true` 先全选清空再输入；无焦点也会返回 ok:true，输入后必回读校验） |
+| `/v1/screen/text` | `{"text":"内容","clear":true,"enter":true}`（`clear:true` 全选清空；`enter:true` 输完按回车提交，支持 `\n` 换行；无焦点也会返回 ok:true，输入后必回读校验） |
 | `/v1/screen/wake` | `{}` |
 | `/v1/screen/unlock` | `{"pin":"1234"}`（pin 可省略，回落本机保存值） |
 

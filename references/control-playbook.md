@@ -56,11 +56,22 @@ steps 语法：
 | 写法 | 含义 |
 |---|---|
 | `tap X Y` / `longtap X Y` / `doubletap X Y` | 点击 / 长按（ArkWeb 吞点击降级用）/ 双击 |
+| `taptext 文本` / `tapid 控件id` | 设备端实时查控件并点击（优先精确匹配+可点击+靠下按钮，未命中 250ms 后重扫一次），打字后直接点「发送/搜索」不需再多一轮 dump |
 | `clear` | 清空当前聚焦输入框（Ctrl+A + Delete，替代连发 30 次退格） |
-| `key 1` / `key 2` / `key 18` / `key 2055` | HOME / BACK / POWER / 退格 |
+| `key 1` / `key 2` / `key 18` / `key 2054` / `key 2055` | HOME / BACK / POWER / 回车 / 退格 |
 | `swipe X1 Y1 X2 Y2 [速度]` | 滑动，速度 200–40000 |
-| `text 一段文字` | 输入（吃掉该步剩余全部内容） |
-| `wait MS` | 步间等待（50–5000ms，合并「点框→等弹出→清空→输入」为 1 次调用） |
+| `text 一段文字` / `textenter 一段文字` | 输入（吃掉该步剩余全部内容，支持 `\n`；`textenter` 输完顺手按回车搜索/提交） |
+| `wait MS` | 步间等待（50–5000ms，合并「点框→等弹出→清空→输入→发送」为 1 次调用） |
+
+示例（聊天发消息 / 搜索提交一步到位）：
+
+```python
+# 聊天发送：点框 → 等键盘弹出 → 清空 → 打字 → 实时找「发送」点击，一次往返完成
+call('/v1/ui/act', {'steps': 'tap 500 2600; wait 350; clear; text 你好在吗; taptext 发送'})
+
+# 搜索提交：点搜索框 → 等弹出 → 清空 → 输入并回车
+call('/v1/ui/act', {'steps': 'taptext 搜索; wait 350; clear; textenter 蓝牙耳机', 'waitMs': 800})
+```
 
 可选顶层参数 `"waitMs": 600` 可覆盖结尾默认的 320ms 稳定等待。
 
