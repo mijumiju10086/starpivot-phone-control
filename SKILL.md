@@ -1202,8 +1202,8 @@ def goto_setting(phone, name):
 ---
 ## 端点速查（45 个接口，实测 26 个只读端点全通）
 
-### 探活
-`/v1/ping`（免 token，看 `broker` 字段）｜`/v1/capabilities`（能力清单）
+### 探活与自检
+`/v1/ping`（免 token，看 `broker` 字段）｜`/v1/capabilities`（能力清单）｜`/v1/doctor`（`{}` 或 `{"capture":false}`，一键分层自检 `channel uid=2000` → `display` → `ui/dump` → `capture`）
 
 ### UI 读取与操作（2026-12-13 新增，强烈推荐）
 

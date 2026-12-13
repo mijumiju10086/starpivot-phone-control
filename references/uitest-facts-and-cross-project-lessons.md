@@ -139,7 +139,7 @@ uitest screenCap -p /data/local/tmp/x.png [-d displayId]
 | 5 | **click 失败三级降级**：`click` → `longClick` → 先 `swipe` 再 dump 重新取坐标 | 官方 FAQ + 实测 | ArkWeb 按钮走这条 |
 | 6 | **两档细节模式**：默认 concise；父节点被剪则子节点不列，避免重复膨胀 | mobilerun `filters.py` | 星枢 `mode:"text"` 即 concise 档 |
 | 7 | **危险动作白名单**：reboot/卸载/清数据默认关，需显式开关 | phone-remote-control / adb-mcp | 星枢的 `guardOn` 即此机制 |
-| 8 | **分层诊断入口**：连通性→网关→uitest→dump 可解析→点击可回显→结果可验证 | phone-remote-control `doctor` | 建议做成 `/v1/doctor` |
+| 8 | **分层诊断入口**：连通性→网关→uitest→dump 可解析→点击可回显→结果可验证 | phone-remote-control `doctor` | **星枢 `/v1/doctor` 已实现**（`channel`→`display`→`ui`→`capture`） |
 
 ---
 
