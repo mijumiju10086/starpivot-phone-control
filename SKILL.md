@@ -3,7 +3,7 @@ name: starpivot-phone-control
 description: 通过 StarPivot（星枢）的本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理。含 30 秒上手代码、地址探测表、超时分档、踩坑清单，以及「一次思考跑一整段脚本」的提速方法论（真机 78 步 106 秒）。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上、手机端 AI 比电脑端慢时使用。
 license: MIT
 metadata:
-  version: 1.2.7.33-hdctool
+  version: 1.2.7.38-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
@@ -33,6 +33,19 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > - `/v1/ui/find` `{"text":"WLAN"}`（或 `{"id":"sendBtn"}`）→ 只回命中节点，**~113 B**
 > - `/v1/ui/act` `{"steps":"tap 640 1400; wait 350; clear; text 你好; taptext 发送"}` → 多步连续执行 + 回新界面 `view`
 > - `/v1/ui/dump` `{"mode":"text"}` → 仅回带文字/`id`/可点击控件清单（**~2 KB**，非必要别用全量 `{}` 240 KB）
+>
+> **2026-12-27 起的最快路径与虚拟屏能力（1.2.7.38 真机实测）**：
+> - `POST /v1/ui/dump {"mode":"numbered"}` → 回 `seq` + `lines`（`3|Button|发送|640,2200|click`），一次 dump 拿编号；
+> - `POST /v1/app/list {"namesOnly":true,"filter":"settings"}` → 轻量包名列表 + 60s 缓存（`bm dump -a` 80ms，**禁止**为了找包名反复拉全量 `-a -l`）；
+> - `POST /v1/ui/act {"steps":"tap 3"}` → 15 秒内直接按编号点（动作后立即作废），**省掉一次 ~950ms 重 dump**；
+> - `POST /v1/ui/act {"acts":"«click!511,413»«type!\"你好\"»"}` 或 `{"acts":"c 511,413; w 发送; u 300"}` → 超短动作串，token 降到原来的 1/5；
+> - `POST /v1/screen/capture {"since":"last"}` → 没变化只回 `unchanged:true`，省掉 100–300KB base64；
+> - **虚拟屏 + 画中画小窗**：签入 `ACCESS_VIRTUAL_SCREEN` ACL 后，可用 `POST /v1/screen/virtual` 建独立虚拟屏并用 `displayId` 隔离操控，App 内支持 `@ohos.PiPWindow` 全局悬浮小窗实时旁观（免新 ACL）。
+>
+> **快慢双环（照 MiniSkydive 的 System 1 / System 2）**：
+> - **快环**：已知终点动作 → `ui/act {"acts":"...","verify":false,"view":"none"}`，不等回读，一步 ~200–400ms；
+> - **慢环**：需要确认结果 → `ui/act {"view":"diff"}` 或 `dump mode:"numbered"`，只在快环返回 `changed:false` / 找不到编号 / 弹未知框时升级；
+> - **不要**每步都 dump：`tap N` 只在下发动作前用一次编号表；动作后表立即作废是刻意设计，别试图复用旧编号。
 
 
 ## 这是什么
@@ -50,7 +63,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 |---|---|
 | 仓库 | https://github.com/XiotenStellar67/StarPivot |
 | 技能仓库 | https://github.com/mijumiju10086/starpivot-phone-control |
-| 对应版本 | **1.2.7.31+**（包名 `com.starpivot.hdctool.xs`） |
+| 对应版本 | **1.2.7.38+**（包名 `com.starpivot.hdctool.xs`，53 个规范 HTTP 端点） |
 | 许可证 | MIT |
 
 ---
@@ -1220,11 +1233,11 @@ def goto_setting(phone, name):
 ### 屏幕（7）
 | 端点 | body |
 |---|---|
-| `/v1/screen/capture` | `{"width":720,"height":0}` → base64 JPEG（偶发 502 重试 3–4 次；也兼容 `/v1/screen/shot`、`/v1/screenshot`） |
-| `/v1/screen/tap` | `{"x":400,"y":800}`（可选 `"type":"long"` 长按 / `"double"` 双击） |
-| `/v1/screen/swipe` | `{"x1":400,"y1":2000,"x2":400,"y2":600,"duration":300}` |
-| `/v1/screen/key` | `{"key":"Back"}` 或 `{"key":2}`（退格 `{"key":"2055","count":10}`；也支持组合键 `"2072 2017"`） |
-| `/v1/screen/text` | `{"text":"内容","clear":true,"enter":true}`（`clear:true` 全选清空；`enter:true` 输完按回车提交，支持 `\n` 换行；无焦点也会返回 ok:true，输入后必回读校验） |
+| `/v1/screen/capture` | `{"width":720,"height":0,"since":"last","displayId":1000}` → base64 JPEG（偶发 502 重试 3–4 次；传 `displayId` 定向截虚拟屏；也兼容 `/v1/screen/shot`、`/v1/screenshot`） |
+| `/v1/screen/tap` | `{"x":400,"y":800,"displayId":1000}`（可选 `"type":"long"` 长按 / `"double"` 双击） |
+| `/v1/screen/swipe` | `{"x1":400,"y1":2000,"x2":400,"y2":600,"duration":200,"displayId":1000}`（`duration` 单位 ms，默认 `200`，内部按 `距离 / 秒数` 换算为 `uitest` 所需的 `px/s` 速度） |
+| `/v1/screen/key` | `{"key":"Back","displayId":1000}` 或 `{"key":2}`（退格 `{"key":"2055","count":10}`；也支持组合键 `"2072 2017"`） |
+| `/v1/screen/text` | `{"text":"内容","clear":true,"enter":true,"displayId":1000}`（`clear:true` 全选清空；`enter:true` 输完按回车提交，支持 `\n` 换行；无焦点也会返回 ok:true，输入后必回读校验） |
 | `/v1/screen/wake` | `{}` |
 | `/v1/screen/unlock` | `{"pin":"1234"}`（pin 可省略，回落本机保存值） |
 
@@ -1282,11 +1295,27 @@ def goto_setting(phone, name):
 ### 日志（4）
 `log/events` ｜ `log/hilog` ｜ `log/crash` ｜ `log/crashDetail`
 
-### 虚拟屏（6，实验性）
-`vs/status` ｜ `vs/create` ｜ `vs/destroy` ｜ `vs/list` ｜ `vs/start` ｜ `vs/capture`
+### 虚拟屏与画中画小窗（1.2.7.38+，需 `ACCESS_VIRTUAL_SCREEN` ACL）
 
-> **个人开发者拿不到 `ACCESS_VIRTUAL_SCREEN`（system_basic）**，`available` 恒为 false。
-> 不要再试。替代：外接副屏 / 第二台设备 / 纯协议调用。
+**已实测跑通**（需 AGC 获批并将 `ohos.permission.ACCESS_VIRTUAL_SCREEN` 签入 `.p7b`；无 ACL 包返回 `201 → 403`）。
+
+- **主端点**：`POST /v1/screen/virtual`（MCP 工具 `star_screen_virtual`，超时 25s，**不在** `READ_ONLY_OK` 只读白名单）
+  - `{"action":"status"}` / `{"action":"list"}` —— 查询当前活动虚拟屏、帧计数及 `displays` 列表
+  - `{"action":"create","name":"StarPivotVirtual","width":720,"height":1280,"density":2.0,"unique":true,"replace":true}` —— 创建独立虚拟屏（返回 `screenId`，如 `1000`）
+  - `{"action":"launch","bundle":"com.huawei.hmos.settings","ability":"","displayId":1000}` —— 通过 `StartOptions.displayId` 把应用定向启动到虚拟屏（不打扰主屏）
+  - `{"action":"surface","surfaceId":"..."}` / `{"action":"restore_surface"}` —— 切换渲染目标（预览 ↔ 无头 `ImageReceiver`）
+  - `{"action":"frame","base64":false}` —— 查询最新帧元信息（**注意**：实测 `ImageReceiver` 即使配 `JPEG` 仍输出原始像素缓冲 `3,932,160 B`，实际截图请用 `/v1/screen/capture` + `displayId`）
+  - `{"action":"destroy"}` —— 销毁虚拟屏并清理表面
+- **全链路 `displayId` 路由**（不传时主屏行为零改动）：
+  - 视觉：`/v1/screen/capture`、`/v1/ui/dump`、`/v1/ui/find`、`/v1/ui/wait`
+  - 动作：`/v1/screen/tap`、`/v1/screen/swipe`、`/v1/screen/key`、`/v1/screen/text`、`/v1/ui/act`（含跨屏 `nodeTableDisplayId` 隔离）、`/v1/ui/dismiss`
+  - 启动：`/v1/app/start`、`/v1/app/startwait`
+- **全局悬浮旁观小窗（免新 ACL）**：App「中枢 → 虚拟屏（实验）」内置 **`@ohos.PiPWindow` 系统画中画小窗**（`typeNode.XComponent`，无需 `SYSTEM_FLOAT_WINDOW`），切到桌面或任意其他 App 仍可实时拖动旁观。支持 **`开启小窗 / 关闭小窗`** 按钮与 **`AI 建屏自动开小窗`** 开关（默认开；`卡片预览` 与 `小窗` 自动互斥切换 Surface）。
+- **真机实测规律与坑**（`VYG-AL30` / API 26）：
+  1. `snapshot_display -i <id>` 若只传 `-w` 不传 `-h`，系统会把高度重置成屏幕原高导致拉伸；1.2.7.38 已改为先查 `display.getAllDisplays()` 真实宽高再等比算 `-h`。
+  2. **空白虚拟屏**（尚未启动任何窗口）上 `uitest dumpLayout -d <id>` 会卡住超时；先 `launch` 目标应用后立刻降到 `~17 ms`。
+  3. `uitest uiInput swipe` 第 5 个参数是 **速度（`px/s`，`200–40000`）而非时长（ms）**：传 `250` 会拖到 `3,872 ms`；默认时长调优至 `200 ms` 后，`600 px` 虚拟屏滑动约 `650–780 ms`（`vel=8000` 可压至 `539 ms`，`dircFling` 约 `594 ms`）。
+  4. 10 轮连续「销毁 → 重建 + 自动弹小窗 → 启设置 → 截屏」压测 **`10/10` 成功、小窗 `10/10` 弹出、零泄漏零崩溃**（`create+PiP` p50 `2,170 ms`、`capture` p50 `486 ms`、`dump -b` p50 `681 ms`、`keyEvent Back` p50 `507 ms`）。
 
 ---
 

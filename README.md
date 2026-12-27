@@ -2,7 +2,7 @@
 
 给 AI 用的技能：通过 StarPivot（星枢）的 HTTP 网关操控 HarmonyOS 手机。
 
-40+ 个接口覆盖截屏、点击、滑动、输入、UI 树、进程 / 应用 / 文件 / 网络管理。
+40+ 个接口覆盖截屏、点击、滑动、输入、UI 树、进程 / 应用 / 文件 / 网络管理，并在获批 ACL 后支持独立虚拟屏（`displayId` 全链路路由）与系统画中画（PiP）悬浮旁观小窗。
 执行身份是 `uid=2000(shell)`，不是 root。
 
 ## 这是什么
@@ -27,7 +27,8 @@
 
 | 类别 | 能力 |
 |---|---|
-| 屏幕 | 截屏、点击、滑动、按键、文字输入、唤醒、解锁 |
+| 屏幕 | 截屏、点击、滑动（默认 `200ms` 自动换算 `px/s` 速度）、按键、文字输入、唤醒、解锁 |
+| 虚拟屏（ACL） | `/v1/screen/virtual` 建屏/销毁/定向启动 + 全链路 `displayId` 操控 + 免新 ACL 系统画中画（PiP）悬浮小窗 |
 | 界面 | `/v1/ui/find` 精确查控件（~113B）、`/v1/ui/act` 串联操作+回新界面、`/v1/ui/dump` 控件树 |
 | 系统 | 执行任意 shell 命令（uid=2000） |
 | 进程 | 列表、详情、结束 |
@@ -39,7 +40,7 @@
 ## 已知边界
 
 - **不是 root**：读不到 `/data/app`，改不了系统分区
-- **虚拟屏不可用**：`ACCESS_VIRTUAL_SCREEN` 属 `system_basic`，个人开发者签不出来
+- **虚拟屏需受限 ACL**：`ohos.permission.ACCESS_VIRTUAL_SCREEN` 需在 AGC 获批并签入 `.p7b`（`1.2.7.38` 已实测跑通独立屏 `720×1280` 与 `PiPWindow` 全局悬浮小窗；无 ACL 的个人自签包会返回 `201 → 403`）
 - **`/v1/shell` 默认关闭**：需在 App 里手动打开
 - **串行队列**：客户端超时必须 ≥ 服务端档位，否则会把网关堵死（详见 `SKILL.md`）
 - **并发 >4 返回 503**：这是设计（`pending >= 4` 快速拒绝），不是故障；大响应请串行 2~3 并发
@@ -58,8 +59,9 @@
 ## 上游
 
 - 应用仓库：https://github.com/XiotenStellar67/StarPivot
-- 对应版本：**1.2.7.33+**（包名 `com.starpivot.hdctool.xs`）
+- 对应版本：**1.2.7.38+**（包名 `com.starpivot.hdctool.xs`，53 个规范 HTTP 端点）
   - 1.2.7.33 起后台托管改为随包分发的 `entry_worker` 模块（无窗口 UIAbility + `dataTransfer` 长时任务）
+  - 1.2.7.38 起支持 `/v1/screen/virtual`（MCP `star_screen_virtual`）、全链路 `displayId` 隔离路由、系统画中画（PiP）实时旁观小窗，默认滑动时长调优为 `200ms`
   - 点「激活后台」后**主界面会自己退出**，约 3 秒后由独立进程接管 18790；详见 `SKILL.md` 附录 G
 
 ## 使用方式

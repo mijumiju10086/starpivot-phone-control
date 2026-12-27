@@ -327,3 +327,118 @@ print(f'{time.time()-t0:.1f}s 得到 {len(wifi)} 条')   # 实测 ≈5.8s
 6. **`key 2`（BACK）偶发丢失 & 强制登录边界**：`key 2` 发完后核对页面文本是否变化，未变重发一次；遇强制登录/实名弹层只点 `✕` 关闭并如实报 `BLOCKED`。
 7. **横向滚动芯片栏 & 只读防误触**：地图路线方式、票务筛选栏多为横向滚动 chips，先横滑或直接点 chip；只读社交/阅读/视频列表任务只用 `dump + capture`，远离列表行和底部播放条。
 8. **跨应用联动闭环**：前应用用结构化节点提取关键字段 → 拼接后写入后应用输入框 → 回到列表页截图留证；遇极少数 `app/start` 报「暂无可用打开方式」的系统组件，先关弹窗再回桌面按图标启动。
+
+---
+
+## 极速发送（2026-12-15 真机实测）
+
+**问题**：`taptext 发送` 会在设备端做一次完整控件扫描（未命中还要 250ms 重扫），
+再叠加 `act` 结尾的 dump，整次「打字 + 发送」约 1.2–1.7 秒。
+
+**优化**：同一 App 的发送按钮位置是固定的 —— 校准一次坐标，之后直接 `tap X Y`，
+并用 `verify:false` 跳过结尾 dump。
+
+| 路径 | 真机实测 |
+|---|---|
+| `act` + `taptext 发送` | 1,171 – 1,693 ms |
+| `act` + 固定坐标 `tap` | 755 – 911 ms |
+| `act` + 固定坐标 `tap` + `verify:false` | **478 – 508 ms** |
+
+### 标准写法
+
+```python
+# 第一次：校准（只做一次，把发送按钮坐标记进下表）
+call('/v1/ui/act', {'steps': 'tap 500 2600; wait 350; text 校准', 'waitMs': 0})
+d = call('/v1/ui/dump', {'mode': 'text'})      # 在 nodes 里找「发送」的 x/y
+
+# 之后：极速发送（不再 dump、不再查控件）
+call('/v1/ui/act', {
+    'steps': 'tap 500 2600; wait 300; clear; text 你好在吗; tap 1160 2600',
+    'waitMs': 0,
+    'verify': False,
+})
+```
+
+### 发送按钮坐标表（1280×2832，换机型需重校准）
+
+| App | 发送按钮 | 备注 |
+|---|---|---|
+| 微信 | ~(1160, 2600) | 输入框右侧「发送」 |
+| QQ | ~(1165, 2585) | 同上 |
+| 短信 | ~(1170, 2700) | 键盘未弹时在底部栏 |
+| 其他 | 先用 `taptext 发送` 校准一次 | 校准后写回本表 |
+
+> `verify:false` 不返回界面 —— 重要消息建议补一次 `dump`/`capture` 复核。
+
+---
+
+## 【前置条件】跨应用自动化前必须先「激活后台」（2026-12-16 真机实测）
+
+| 场景（未激活后台托管） | 结果 |
+|---|---|
+| 星枢在前台，`/v1/device` | 229 ms ✅ |
+| 切到其它 App 后，`/v1/device` | **90 s 超时** ❌ |
+| 切到其它 App 后，`/v1/ui/dump` | **90 s 超时** ❌ |
+| 把星枢拉回前台 | 立即恢复正常 ✅ |
+
+原因：星枢退到后台会被 HarmonyOS freezer 冻结，**整个进程停住**，所有接口一起超时。
+这不是 dump 的 bug，也不是 hdcd 的问题。
+
+**激活「后台托管」后（`:worker` + `dataTransfer` 长时任务）**：
+
+| 场景 | 结果 |
+|---|---|
+| 游戏前台 `/v1/device` | 174 ms ✅ |
+| 游戏前台 `/v1/ui/dump` | 340 ms（`count:0`，游戏无 UI 树） ✅ |
+
+### 操作规则
+
+1. 任何要「离开星枢去操作别的 App」的任务，**先点「中枢 → 激活后台」**；
+2. 任务结束后可「停止后台托管」；
+3. 若已经切走并发现接口全部超时，**把星枢拉回前台**即可恢复，不必重启。
+
+---
+
+## 十三、虚拟屏 + 画中画小窗操控范式（1.2.7.38 真机实测）
+
+> 前置条件：安装包已签入 `ohos.permission.ACCESS_VIRTUAL_SCREEN` ACL（否则建屏返回 `201 → 403`）。
+> 若用户在「中枢 → 虚拟屏（实验）」打开了「AI 建屏自动开小窗」（默认开启），建屏后会自动弹出免新 ACL 的 `@ohos.PiPWindow` 全局悬浮小窗，用户切去任意 App 都能实时旁观。
+
+### 标准闭环模板
+
+```python
+# 1. 创建独立虚拟屏（720x1280，unique=True 不镜像主屏）
+vs = call('/v1/screen/virtual', {
+    'action': 'create',
+    'width': 720,
+    'height': 1280,
+    'density': 2.0,
+    'unique': True,
+    'replace': True,
+})
+did = vs['screenId']
+
+# 2. 先定向启动目标应用（切勿在空白虚拟屏上直接 dumpLayout，会卡超时）
+call('/v1/screen/virtual', {
+    'action': 'launch',
+    'bundle': 'com.huawei.hmos.settings',
+    'displayId': did,
+})
+call('/v1/ui/wait', {'anyText': ['设置', 'WLAN'], 'displayId': did, 'timeout': 8000})
+
+# 3. 隔离操控（主屏完全不受影响）
+call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'duration': 200, 'displayId': did})
+shot = call('/v1/screen/capture', {'width': 480, 'displayId': did})
+tree = call('/v1/ui/dump', {'mode': 'numbered', 'displayId': did})
+call('/v1/screen/key', {'key': 'Back', 'displayId': did})
+
+# 4. 用完务必销毁，释放虚拟屏与画中画小窗
+call('/v1/screen/virtual', {'action': 'destroy'})
+```
+
+### 压测与速度基线（`VYG-AL30` / API 26）
+
+- **10 轮生命周期压测**（销毁 → 重建 + 自动弹小窗 → 启设置 → 截屏）：`10/10` 成功、小窗 `10/10` 弹出、零崩溃零泄漏（`create+PiP` p50 `2,170 ms`，结束 `displays=[0]`）。
+- **70 次高频并发锤击**：`snapshot_display` ×20 p50 `486 ms`、`dumpLayout -b` ×20 p50 `681 ms`、`keyEvent Back` ×5 p50 `507 ms`。
+- **`swipe` 速度陷阱**：`uitest uiInput swipe` 第 5 参数是 `velocity`（`px/s`，`200–40000`），不是 `ms`！传原始 `250` 会拖到 `3,872 ms`；星枢 `1.2.7.38` 默认时长已调优为 `200 ms`（`720×1280` 虚拟屏 `600 px` 滑动自动换算 `3000 px/s`，实测 `~650–780 ms`；`vel=8000` 可压到 `539 ms`）。
+- **已知细节**：`ImageReceiver` 即使配 `JPEG` 仍返回原始像素缓冲（`3,932,160 B`），截图一律走 `/v1/screen/capture` + `displayId`；`snapshot_display -i` 必须带等比 `-h`（星枢 `1.2.7.38` 已自动查询 `display.getAllDisplays()` 解决）。
