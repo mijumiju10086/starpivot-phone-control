@@ -28,7 +28,7 @@
 | 类别 | 能力 |
 |---|---|
 | 屏幕 | 截屏、点击、滑动（默认 `200ms` 自动换算 `px/s` 速度）、按键、文字输入、唤醒、解锁 |
-| 虚拟屏（ACL） | `/v1/screen/virtual` 建屏/销毁/定向启动 + 全链路 `displayId` 操控 + 免新 ACL 系统画中画（PiP）悬浮小窗 |
+| 虚拟屏（ACL） | `star_screen_virtual` `{"action":"open","bundle":"...","mode":"auto_pip\|silent"}` **一步建屏+启动App+返回编号UI列表**；支持自动/复用画中画小窗旁观或后台静默两种模式 |
 | 界面 | `/v1/ui/find` 精确查控件（~113B）、`/v1/ui/act` 串联操作+回新界面、`/v1/ui/dump` 控件树 |
 | 系统 | 执行任意 shell 命令（uid=2000） |
 | 进程 | 列表、详情、结束 |

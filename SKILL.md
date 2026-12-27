@@ -40,7 +40,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > - `POST /v1/ui/act {"steps":"tap 3"}` → 15 秒内直接按编号点（动作后立即作废），**省掉一次 ~950ms 重 dump**；
 > - `POST /v1/ui/act {"acts":"«click!511,413»«type!\"你好\"»"}` 或 `{"acts":"c 511,413; w 发送; u 300"}` → 超短动作串，token 降到原来的 1/5；
 > - `POST /v1/screen/capture {"since":"last"}` → 没变化只回 `unchanged:true`，省掉 100–300KB base64；
-> - **虚拟屏 + 画中画小窗**：签入 `ACCESS_VIRTUAL_SCREEN` ACL 后，可用 `POST /v1/screen/virtual` 建独立虚拟屏并用 `displayId` 隔离操控，App 内支持 `@ohos.PiPWindow` 全局悬浮小窗实时旁观（免新 ACL）。
+> - **虚拟屏 + 画中画小窗**：签入 `ACCESS_VIRTUAL_SCREEN` ACL 后，用 `POST /v1/screen/virtual` 的 **`{"action":"open","bundle":"包名"}` 一步直达**（自动建屏或复用现有屏 → 启动目标 App → 等就绪 → **直接返回编号 UI 列表 `lines`**），再配 `mode` 切换 **`auto_pip`（自动小窗旁观）** 或 **`silent`（后台静默，绝不打断用户）**。
 >
 > **快慢双环（照 MiniSkydive 的 System 1 / System 2）**：
 > - **快环**：已知终点动作 → `ui/act {"acts":"...","verify":false,"view":"none"}`，不等回读，一步 ~200–400ms；
@@ -1299,23 +1299,40 @@ def goto_setting(phone, name):
 
 **已实测跑通**（需 AGC 获批并将 `ohos.permission.ACCESS_VIRTUAL_SCREEN` 签入 `.p7b`；无 ACL 包返回 `201 → 403`）。
 
-- **主端点**：`POST /v1/screen/virtual`（MCP 工具 `star_screen_virtual`，超时 25s，**不在** `READ_ONLY_OK` 只读白名单）
-  - `{"action":"status"}` / `{"action":"list"}` —— 查询当前活动虚拟屏、帧计数及 `displays` 列表
-  - `{"action":"create","name":"StarPivotVirtual","width":720,"height":1280,"density":2.0,"unique":true,"replace":true}` —— 创建独立虚拟屏（返回 `screenId`，如 `1000`）
-  - `{"action":"launch","bundle":"com.huawei.hmos.settings","ability":"","displayId":1000}` —— 通过 `StartOptions.displayId` 把应用定向启动到虚拟屏（不打扰主屏）
-  - `{"action":"surface","surfaceId":"..."}` / `{"action":"restore_surface"}` —— 切换渲染目标（预览 ↔ 无头 `ImageReceiver`）
-  - `{"action":"frame","base64":false}` —— 查询最新帧元信息（**注意**：实测 `ImageReceiver` 即使配 `JPEG` 仍输出原始像素缓冲 `3,932,160 B`，实际截图请用 `/v1/screen/capture` + `displayId`）
-  - `{"action":"destroy"}` —— 销毁虚拟屏并清理表面
-- **全链路 `displayId` 路由**（不传时主屏行为零改动）：
-  - 视觉：`/v1/screen/capture`、`/v1/ui/dump`、`/v1/ui/find`、`/v1/ui/wait`
-  - 动作：`/v1/screen/tap`、`/v1/screen/swipe`、`/v1/screen/key`、`/v1/screen/text`、`/v1/ui/act`（含跨屏 `nodeTableDisplayId` 隔离）、`/v1/ui/dismiss`
-  - 启动：`/v1/app/start`、`/v1/app/startwait`
-- **全局悬浮旁观小窗（免新 ACL）**：App「中枢 → 虚拟屏（实验）」内置 **`@ohos.PiPWindow` 系统画中画小窗**（`typeNode.XComponent`，无需 `SYSTEM_FLOAT_WINDOW`），切到桌面或任意其他 App 仍可实时拖动旁观。支持 **`开启小窗 / 关闭小窗`** 按钮与 **`AI 建屏自动开小窗`** 开关（默认开；`卡片预览` 与 `小窗` 自动互斥切换 Surface）。
-- **真机实测规律与坑**（`VYG-AL30` / API 26）：
-  1. `snapshot_display -i <id>` 若只传 `-w` 不传 `-h`，系统会把高度重置成屏幕原高导致拉伸；1.2.7.38 已改为先查 `display.getAllDisplays()` 真实宽高再等比算 `-h`。
-  2. **空白虚拟屏**（尚未启动任何窗口）上 `uitest dumpLayout -d <id>` 会卡住超时；先 `launch` 目标应用后立刻降到 `~17 ms`。
-  3. `uitest uiInput swipe` 第 5 个参数是 **速度（`px/s`，`200–40000`）而非时长（ms）**：传 `250` 会拖到 `3,872 ms`；默认时长调优至 `200 ms` 后，`600 px` 虚拟屏滑动约 `650–780 ms`（`vel=8000` 可压至 `539 ms`，`dircFling` 约 `594 ms`）。
-  4. 10 轮连续「销毁 → 重建 + 自动弹小窗 → 启设置 → 截屏」压测 **`10/10` 成功、小窗 `10/10` 弹出、零泄漏零崩溃**（`create+PiP` p50 `2,170 ms`、`capture` p50 `486 ms`、`dump -b` p50 `681 ms`、`keyEvent Back` p50 `507 ms`）。
+> **AI 首选写法（一次调用拿到界面，避免分多步摸索几分钟）**：
+> ```python
+> # 一步到位：建屏（若已有小窗自动复用）→ 启动目标 App → 等渲染出节点 → 直接返回 lines 编号列表
+> r = call('/v1/screen/virtual', {
+>     'action': 'open',
+>     'bundle': 'com.huawei.hmos.settings',   # 目标应用包名（必填）
+>     'mode': 'auto_pip',                     # auto_pip=自动弹/复用画中画小窗旁观；silent=后台静默不打断用户
+> })
+> did = r['displayId']                        # 后续操作传这个 displayId！
+> print(r['lines'][:5])                       # ['1|Text|设置|84,191', '4|Text|WLAN|...', ...]
+>
+> # 下一步直接用编号点击（nodeTable 已自动按 displayId 隔离刷新），或传坐标：
+> call('/v1/ui/act', {'steps': 'tap 1', 'displayId': did, 'verify': False})
+> # 完事清理：
+> call('/v1/screen/virtual', {'action': 'destroy'})
+> ```
+> MCP 客户端对应工具名为 `star_screen_virtual`，参数与上面 JSON 完全一致。
+
+- **两种模式（`mode` 参数，也可在 App「中枢 → 虚拟屏（实验）」界面切换默认值）**：
+  | `mode` | 效果 | 适用场景 |
+  |---|---|---|
+  | **`auto_pip`**（默认） | AI 建屏/启动时**自动弹出画中画小窗**（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
+  | **`silent`** | **完全不弹小窗、不拉星枢到前台**，AI 在虚拟屏后台安静操作，只回传 `lines` 编号 UI 列表。 | 用户正在别的 App 聊天/办事，不想被打断 |
+
+- **接口全参数**（`POST /v1/screen/virtual` / MCP `star_screen_virtual`）：
+  - `action`：`open`（推荐，一步建屏+启动+返回 `lines` 与 `seq`）/ `create` / `launch` / `status` / `list` / `destroy` / `frame` / `surface` / `restore_surface`
+  - `mode`：`"auto_pip"` | `"silent"`（不传则读 App 内用户选择的默认模式）
+  - `bundle`、`ability`（可选）、`displayId`（可选指定屏 ID）、`width`（默认 720）、`height`（默认 1280）、`density`（默认 2.0）、`unique`、`replace`、`waitMs`
+  - `open` / `create` / `launch` 返回中附带 `note` 字段，**明确告诉 AI 后续该传哪个 `displayId`、当前模式是什么**。
+  - **自动容错（防 AI 卡住重试）**：
+    1. 传了不存在的 `displayId`（如瞎猜 `999`）→ 立即返回错误并附带**当前有效 `displayId` 列表**，绝不傻等 15s；
+    2. 空白虚拟屏上调用 `ui/dump` → 6s 内快速失败并明确提示先 `open`/`launch` 应用；
+    3. 后台托管（`entry_worker`）退后台后受 HarmonyOS AMS 后台自启动拦截（`startoption permission error 2097177`）时，星枢**自动回退 `uid=2000` shell 执行 `aa start -b <bundle> -a <短名/原名> -m <moduleName> --pi ohos.aafwk.param.displayId <did>`**，已真机实测绕过拦截并把应用直接渲染进虚拟屏；
+    4. `launch` 自动从 `bm dump -n` 解析目标应用真实 `moduleName`（避免 `entry_worker` Context 把本模块名塞进 `Want` 导致 `16000001`）并优先尝试短名 Ability（部分系统应用只注册短名如 `CalculatorAbility`）。
 
 ---
 

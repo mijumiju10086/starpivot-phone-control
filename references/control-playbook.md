@@ -402,29 +402,30 @@ call('/v1/ui/act', {
 ## 十三、虚拟屏 + 画中画小窗操控范式（1.2.7.38 真机实测）
 
 > 前置条件：安装包已签入 `ohos.permission.ACCESS_VIRTUAL_SCREEN` ACL（否则建屏返回 `201 → 403`）。
-> 若用户在「中枢 → 虚拟屏（实验）」打开了「AI 建屏自动开小窗」（默认开启），建屏后会自动弹出免新 ACL 的 `@ohos.PiPWindow` 全局悬浮小窗，用户切去任意 App 都能实时旁观。
+> 模式选择：「自动小窗旁观 `auto_pip`」（默认，自动弹出/复用画中画小窗让用户实时看）或「后台静默 `silent`」（绝不弹窗、绝不打断用户当前界面）。
+> App「中枢 → 虚拟屏（实验）」卡片可直接切换默认模式，AI 也可在每次调用时传 `mode` 覆盖。
 
-### 标准闭环模板
+### 一步直达模板（AI 首选，1~2.5 秒出结果）
 
 ```python
-# 1. 创建独立虚拟屏（720x1280，unique=True 不镜像主屏）
-vs = call('/v1/screen/virtual', {
-    'action': 'create',
-    'width': 720,
-    'height': 1280,
-    'density': 2.0,
-    'unique': True,
-    'replace': True,
-})
-did = vs['screenId']
-
-# 2. 先定向启动目标应用（切勿在空白虚拟屏上直接 dumpLayout，会卡超时）
-call('/v1/screen/virtual', {
-    'action': 'launch',
+# 一次调用完成：建屏（若 auto_pip 下已有小窗则直接复用）+ 启动 App + 等就绪 + 返回编号 UI 列表
+r = call('/v1/screen/virtual', {
+    'action': 'open',
     'bundle': 'com.huawei.hmos.settings',
-    'displayId': did,
+    'mode': 'auto_pip',       # 或 'silent'
 })
-call('/v1/ui/wait', {'anyText': ['设置', 'WLAN'], 'displayId': did, 'timeout': 8000})
+did = r['displayId']
+# r['lines'] 形如 ['1|Text|设置|84,191', '3|Column||360,316|click', ...]，已刷新编号表！
+
+# 直接用编号或坐标操作（务必带 displayId=did，不会碰主屏）：
+call('/v1/ui/act', {'steps': 'tap 4', 'displayId': did})
+call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'displayId': did})
+
+# 用完清理：
+call('/v1/screen/virtual', {'action': 'destroy'})
+```
+
+### 分步模板（需要自定义分辨率时才用）
 
 # 3. 隔离操控（主屏完全不受影响）
 call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'duration': 200, 'displayId': did})
