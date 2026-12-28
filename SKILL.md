@@ -18,7 +18,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 >
 > | # | 旧写法（错 / 慢） | 正确写法（快且稳） | 依据 |
 > |---|---|---|---|
-> | 1 | `key 3` 当 HOME、`key 4` 当 BACK | **`key 1` 当 HOME、`key 2` 当 BACK**<br>3/4 是 Android 编号，按下去**毫无反应** | 真机实测 |
+> | 1 | `key 3` 当 HOME、`key 4` 当 BACK | **`key 1` 当 HOME、`key 2` 当 BACK**（3/4 是 Android 编号，按下去毫无反应）；**注意在虚拟屏（`displayId > 0`）里 `Home`/`Power`/`Sleep`（`1`/`3`/`18`/`2600`）全部硬拦截返回 `400`，回首页请用 `open` 或 `acts:"app 包名"`** | 真机实测 |
 > | 2 | 用 `bundleName` 过滤子节点 | 见下方 `SP-FIX-BUNDLE-FILTER`；244 节点里只有 1 个带 bundleName | 真机实测 |
 > | 3 | `sleep(2)` 或自写 `while ui/dump` 轮询等界面 | **严禁自写 `while ui/dump` 循环**（实测白耗 49–73 秒）！一律改用 **`/v1/ui/wait`**（`{"anyText":["搜索","消息"]}` 或不传 text 等节点稳定 ±1） | HiLog 实测 |
 > | 4 | 点一次就 `dump` 一次、每步单开一轮对话 | **一条 `ui/act` 合并多步**（`{"steps":"taptext 搜索; wait 350; clear; text STAR; wait 500"}`）+ `/v1/ui/find` 精确找控件；减少模型往返次数（每次模型思考耗时 3–8 秒，占总耗时 82%） | HiLog 实测 |
@@ -29,11 +29,11 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > ```text
 > 你在用手机自动化执行具体任务，不是在做研究。严格执行以下提速纪律：
 > 1. 不要预写长篇计划、不要复述规则或工具文档，每次思考控制在 3 行以内，直接发工具调用。
-> 2. 已知目标 App 包名时，第一步直接 star_screen_virtual {"action":"open","bundle":"包名"}（默认 auto_pip 自动弹画中画小窗，pipVisible:true 即小窗已真实可见），不要先调 app/list 查包名、不要先截图试探。
-> 3. 上一步返回的 lines 编号表直接用来点编号（acts 用 c 编号），只要回执 changed:true 就不要额外 dump 或截图反复确认。
-> 4. 能确定的连续动作合并到一条 acts 字符串一次跑完（例：{"acts":"w 搜索; u 300; x 蓝牙耳机; k enter"}），不要一步一次对话往返。
+> 2. 已知目标 App 包名时，第一步直接调用 REST `POST /v1/screen/virtual`（MCP 为 `star_screen_virtual`）传 `{"action":"open","bundle":"包名"}`（默认 auto_pip 自动弹画中画小窗，pipVisible:true 即小窗已真实可见），不要先调 app/list 查包名、不要先截图试探。
+> 3. 建屏后作用域已自动锁在虚拟屏，后续 `ui/act` / `tap` / `swipe` / `ui/dump` **无需传 displayId**（显式 `displayId:0` 才操作物理主屏）。上一步返回的 lines 编号表直接用来点编号（acts 用 `c 编号`），只要回执 changed:true 就不要额外 dump 或截图反复确认。
+> 4. 能确定的连续动作合并到一条 acts 字符串一次跑完（例：`{"acts":"w 搜索; u 300; x 蓝牙耳机; k enter"}`），不要一步一次对话往返。
 > 5. 报错处理：先看返回的 hint 字段按提示改一次；同一个动作失败两次立刻换坐标点击或向用户求助，严禁连续重试 3 次同一动作（尤其严禁连按返回键试错）。
-> 6. 虚拟屏里：禁用全局 Home / Power 键（会切主屏桌面或锁屏），回首页用 open 或 acts:"app 包名"；若收到 409 且 virtualScreenEmpty:true，说明虚拟屏里的 App 已被退出，重新 open 即可，切勿继续点或按返回键。
+> 6. 虚拟屏里：禁用全局 Home / Power / Sleep 键（`1`/`3`/`18`/`2600` 及组合键一律返回 400），回首页用 open 或 `acts:"app 包名"`；若收到 409 且 virtualScreenEmpty:true，说明虚拟屏里的 App 已被退出，重新 open 即可，切勿继续点或按返回键。收到 409 锁屏说明请让用户解锁屏幕（不是缺 ACL）。
 > ```
 
 > **两个必读模板文件，写脚本前先看**：
@@ -90,19 +90,22 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 | 码 / 文本 | 含义 | 一句话处理 |
 |---|---|---|
 | `401` / `-32001` | 令牌缺失或不匹配 | 核对 `X-StarPivot-Token` 头与星枢「中枢」32 位令牌 |
-| `403` + `err 201` / `ACCESS_VIRTUAL_SCREEN` | 包缺虚拟屏 ACL 签名权限 | 换带 `ACCESS_VIRTUAL_SCREEN` 的 Debug ACL 签名包（重试代码无效） |
+| `409` `virtualScreenEmpty:true` | 虚拟屏内的 App 已被返回键退出成空白画布 | 重新调 `open`（带 `bundle`）或 `acts:"app 包名"`，**切勿继续按返回键** |
+| `409` 处于锁屏/息屏状态（`err 201`） | 锁屏/息屏时系统拒绝建屏（**不是缺 ACL**） | 请用户点亮并解锁屏幕后再调 `open` |
+| `403` + `err 201` / `ACCESS_VIRTUAL_SCREEN` | 解锁态仍报 `201`，包缺虚拟屏 ACL 签名权限 | 换带 `ACCESS_VIRTUAL_SCREEN` 的 Debug ACL 签名包（重试代码无效） |
+| `400` 虚拟屏禁止全局按键 | 在虚拟屏发了 `Home`/`Power`/`Sleep`（`1`/`3`/`18`/`2600` 或组合键） | 整批已拦截零副作用；回首页改用 `open` 或 `acts:"app 包名"` |
 | `403` + `blocked-host` | `/v1/net/http` 禁止访问内网/回环（SSRF 防护） | 调星枢本机接口请直接发 HTTP 到 `BASE`，别绕道 `/v1/net/http` |
-| `404` 未找到应用 / 包名错 | `bundle` 写错或未安装 | 用 `star_app_list(namesOnly=true, filter=关键词)` 查真包名 |
+| `404` 未找到应用 / 包名错 | `bundle` 写错或未安装 | 用 `POST /v1/app/list {"namesOnly":true,"filter":"关键词"}` 查真包名 |
 | `404` 指定的 displayId 不存在 | 传了已销毁或不存在的 `displayId` | 去掉 `displayId` 调 `open` 让星枢自动建屏（当前作用域会自动锁定新屏） |
 | `400` `displayId=0 是物理主屏` | 在 `open` 里传了 `displayId:0` | `open` 里省略 `displayId`；想点主屏请在 `ui/act` 里显式传 `displayId:0` |
 | `400` `acts 解析失败` / `acts、flow 与 steps 互斥` | `acts` 格式错或参数混传 | 只传一个；用 `c x,y`（坐标）、`c 5`（编号5）、`w 文字`、`x 文本`、`k back`、`u 300` |
 | `503` `gateway busy` / `-32002` / `-32003` | 队列满或排队超时（未执行） | 串行请求，等 1 秒单条重发 |
 | `-32004` / `504` `gateway timeout` | 执行超时（`-32004` 时动作可能已部分执行！） | **先 `ui/dump` 或截图确认现场再决定下一步**，绝不盲目重发 tap/text |
-| `2097177` | AMS 拦截后台自启动 | 改用 `star_screen_virtual open`（内置 uid=2000 shell + `--pi displayId` 绕过） |
+| `2097177` | AMS 拦截后台自启动 | 改用 `POST /v1/screen/virtual` `open`（内置 uid=2000 shell + `--pi displayId` 绕过） |
 | `10104001` | Ability 不存在（包名错 / Ability 名错 / `-m` 模块名错） | 别自己编 `-a` 或 `-m`；用 `open` 或 `aa start -b <包名> -a <bm查出的mainAbility>`（不带 `-m`） |
 | `9568322` `not trusted app source` | `app_gallery` 市场包被拿去侧载 | **终局，别重试**；换 Debug ACL 包侧载 |
 | `9568257` / `9568269` / `9568289` / `9568273` | pkcs7 签名不符 / 路径权限无效 / ACL 未获批 / 版本冲突 | `9568269` 可 `chmod 644` 重试；其余重签匹配证书或核对 profile |
-| `1300013`（底层 `mainWindow is not shown` / WMS `1010`） | 星枢宿主窗口在后台未显示，系统拒绝创建 PiP（多数不是权限开关问题） | 用 `star_screen_virtual open`（会自动短暂拉起宿主窗口挂载小窗再切回原 App） |
+| `1300013`（底层 `mainWindow is not shown` / WMS `1010`） | 星枢宿主窗口在后台未显示，系统拒绝创建 PiP（多数不是权限开关问题） | 用 `POST /v1/screen/virtual` `open`（会自动短暂拉起宿主窗口挂载小窗再切回原 App） |
 | `1300034` | 与已有悬浮窗冲突 | 先 `destroy` 关旧小窗再 `open` |
 
 ---
@@ -110,35 +113,42 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 ## 附录 A：30 秒上手（新 AI 从这里开始）
 
 ```python
-import json, urllib.request
+import json, urllib.request, urllib.error
 
-BASE  = 'http://<手机IP或127.0.0.1>:18790'
-TOKEN = '<星枢「中枢」页的令牌，32 位十六进制>'  # 报错先看响应里的 hint 字段，完整错误码表见 references/error-codes.md
+# 本机直连 http://127.0.0.1:18790；卓易通容器内用 http://172.17.11.1:18790；电脑热点用 http://192.168.43.1:18790
+BASE   = 'http://<手机IP或127.0.0.1>:18790'
+TOKEN  = '<星枢「中枢」页的令牌，32 位十六进制>'
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 禁用代理，防内网被劫持
 
 def call(path, body=None, timeout=60):
-    data = json.dumps(body or {}).encode()
+    data = json.dumps(body or {}).encode('utf-8')
     h = {'Content-Type': 'application/json', 'Connection': 'close'}
     if path != '/v1/ping':
         h['X-StarPivot-Token'] = TOKEN
     req = urllib.request.Request(BASE + path, data=data, method='POST', headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode('utf-8'))
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode('utf-8'))
+    except urllib.error.HTTPError as e:
+        # 失败响应同样是 JSON（含 error 与 hint），不要直接丢掉！
+        return json.loads(e.read().decode('utf-8'))
 
-# 1) 探活：ping 免 token，看 broker 是否 true
-print(call('/v1/ping'))                    # {'ok':True,'broker':True,...}
+# 1) 推荐首选：虚拟屏一步直达（自动建屏/复用小窗 -> 启动 App -> 直接回编号 UI 列表 lines）
+r = call('/v1/screen/virtual', {'action': 'open', 'bundle': 'com.huawei.hmos.calculator'})
+print(r.get('displayId'), r.get('pipVisible'), r.get('lines')[:5])
 
-# 2) 确认真可用：ping 通不代表能用，必须跑一条 shell
-print(call('/v1/shell', {'cmd': 'id'}))    # uid=2000(shell) 才对
+# 2) 在虚拟屏操作（作用域已自动锁定，无需传 displayId；回执自带 changed / mainScreenChanged / 新 lines）
+r2 = call('/v1/ui/act', {'acts': 'w 1; w +; w 2; w ='})
+print(r2.get('changed'), r2.get('lines')[:5])
 
-# 3) 拿能力清单：caps 里每项把点号换成斜杠就是路径
-caps = call('/v1/capabilities')['caps']
-# 'screen.capture' → '/v1/screen/capture'
+# 3) 收尾销毁虚拟屏与小窗，作用域自动回主屏
+call('/v1/screen/virtual', {'action': 'destroy'})
 
-# 4) 读 UI 树拿坐标（不要靠猜）
-tree = json.loads(call('/v1/ui/dump')['json'])
-
-# 5) 点击
-call('/v1/screen/tap', {'x': 640, 'y': 1200})
+# 4) 如需显式读物理主屏 UI 树（注意：默认 mode 返回轻量 nodes，只有 mode:'json' 才有 'json' 字段！）
+d_num = call('/v1/ui/dump', {'mode': 'numbered', 'displayId': 0})
+print(d_num.get('lines')[:5])
+# 需要原始完整 JSON 树时务必显式传 mode='json'：
+# tree = json.loads(call('/v1/ui/dump', {'mode': 'json', 'displayId': 0})['json'])
 ```
 
 **四条铁律**（违反任一条会出问题）：
@@ -327,8 +337,8 @@ call('/v1/file/read', {'path': '/data/local/tmp/p.xml'})
 > 这比网络往返慢一个数量级。对照做法：
 >
 > ```python
-> # ✅ dump 在脚本里消化，只 print 命中项
-> d = call('/v1/ui/dump')
+> # ✅ dump 在脚本里消化，只 print 命中项（注意必须显式传 mode='json' 才返回 'json' 字段；默认返回轻量 'nodes'）
+> d = call('/v1/ui/dump', {'mode': 'json'})
 > tree = json.loads(d['json'])
 > hits = find_text(tree, ['中枢', '终端', '接入AI', '关于'])   # 只返回这 4 条
 > print(hits)          # 150 字节进上下文
@@ -439,7 +449,7 @@ class Phone:
 
     def fg(self):
         """当前前台 bundle（命中多个取第一个）—— 每次点击前都该看一眼"""
-        d = self._call('/v1/ui/dump')
+        d = self._call('/v1/ui/dump', {'mode': 'json'})
         tree = json.loads(d['json'])
         out = []
         def walk(n):
@@ -457,7 +467,7 @@ class Phone:
     def ui(self, bundles=None):
         """读一次 UI 树，返回控件列表（已过滤）
         bundles: 只保留这些 bundle 的节点，避免读到别的 App 的残留树"""
-        d = self._call('/v1/ui/dump')
+        d = self._call('/v1/ui/dump', {'mode': 'json'})
         tree = json.loads(d['json'])
         out = []
         def walk(n):
@@ -850,7 +860,7 @@ class Phone:
     # ── 状态 ──────────────────────────────────────────────
     def fg(self):
         try:
-            tree = json.loads(self._call('/v1/ui/dump')['json'])
+            tree = json.loads(self._call('/v1/ui/dump', {'mode': 'json'})['json'])
         except Exception:
             return []
         out = []
@@ -872,7 +882,7 @@ class Phone:
 
     def ui(self, bundle=None):
         try:
-            tree = json.loads(self._call('/v1/ui/dump')['json'])
+            tree = json.loads(self._call('/v1/ui/dump', {'mode': 'json'})['json'])
         except Exception:
             return []
         out = []
@@ -1280,13 +1290,10 @@ def goto_setting(phone, name):
 | `/v1/screen/wake` | `{}` |
 | `/v1/screen/unlock` | `{"pin":"<本机保存的解锁PIN，可省略>"}`（pin 可省略，回落本机保存值） |
 
-键码（鸿蒙 ≠ Android）：`1`=HOME `2`=BACK `18`=电源 `2054`=ENTER `2055`=退格删除（也可用键名 `Home`/`Back`/`Power`；**不要用 Android 的 3/4/66/67**）
+键码（鸿蒙 ≠ Android）：`1`=HOME `2`=BACK `18`=电源 `2600`=休眠 `2054`=ENTER `2055`=退格删除（**不要用 Android 的 3/4/66/67**；在虚拟屏 `displayId > 0` 上 `Home`/`Power`/`Sleep` 及包含它们的组合键一律硬拦截返回 `400`）
 
 ### UI 树（1）
-`/v1/ui/dump` → 完整控件树（含 bounds）
-
-> **返回格式**：`{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`
-> 真正的树在 `json` 字段里，要再 `json.loads()` 一次。
+`/v1/ui/dump` → 默认返回轻量紧凑文本 `{"ok":true,"count":N,"nodes":[...]}`（传 `{"mode":"numbered"}` 返回 `lines` 编号表；**只有显式传 `{"mode":"json"}` 才返回 `{"ok":true,"size":N,"json":"<嵌套 JSON 字符串>"}`**！）
 >
 > **节点结构**：
 > ```json
@@ -1362,15 +1369,15 @@ def goto_setting(phone, name):
   | **`auto_pip`**（API/MCP 默认） | AI 通过 API/MCP 调虚拟屏时**不传 `mode` 也默认自动弹出画中画小窗**（除非显式传 `mode:"silent"`）；即使宿主窗口在后台未显示，也会自动短暂挂载后切回原前台应用（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
   | **`silent`** | **完全不弹小窗、不拉星枢到前台**，AI 在虚拟屏后台安静操作，只回传 `lines` 编号 UI 列表。 | 用户正在别的 App 聊天/办事，不想被打断 |
 
-- **MCP 档位与按键安全（最新真机实测修复）**：`star_screen_virtual` 在 `full` 和 `core` 档均已内置；回执含 **`pipVisible:true/false`**（真实查询系统窗口树核实小窗可见，不是只看内存标志）。`k back`/`key 2` 内部统一用数字 4 槽 `uitest uiInput keyEvent 2 0 0 <did>` 注入（字符串 `Back` 两参数写法会走全局导航发给焦点 PiP 小窗导致误关星枢窗口串到主屏，已禁用），并在按键前自动把焦点从小窗收回虚拟屏；**虚拟屏硬拦截全局 Home/Power（返回 400）**，回首页请用 `open` 或 `app <包名>`。虚拟屏为空（App 被退出）时 `ui/act` 返回 `409` 拦截防误触主屏。完整教程见 `references/virtual-screen-ai-guide.md`。
+- **MCP 档位与按键安全（最新真机实测修复）**：`star_screen_virtual` 在 `full` 和 `core` 档均已内置；回执含 **`pipVisible:true/false`**（真实查询系统窗口树核实小窗可见，不是只看内存标志）。`k back`/`key 2` 内部统一用数字 4 槽 `uitest uiInput keyEvent 2 0 0 <did>` 注入，并在按键前自动把焦点从小窗收回虚拟屏；**虚拟屏硬拦截全局 `Home`/`Power`/`Sleep`（`1`/`3`/`18`/`2600` 及组合键一律整批 `400`、`done:[]`、`lastKeyCommand:""`、带 `blockedKey` 与 `hint`）**，回首页请用 `open` 或 `app <包名>`。虚拟屏为空（App 被退出）时 `ui/act` 返回 `409` 拦截防误触主屏；锁屏/息屏态 `open` 触发 `err 201` 时返回 `409` 解锁提示（不再误报缺 ACL）。完整教程见 `references/virtual-screen-ai-guide.md`。
 - **接口全参数**（`POST /v1/screen/virtual` / MCP `star_screen_virtual`）：
   - `action`：`open`（推荐，一步建屏+启动+返回 `lines` 与 `seq`）/ `create` / `launch` / `status` / `list` / `destroy` / `frame` / `surface` / `restore_surface`
-  - `mode`：`"auto_pip"` | `"silent"`（不传则读 App 内用户选择的默认模式）
+  - `mode`：`"auto_pip"` | `"silent"`（API/MCP 不传时默认 `"auto_pip"` 自动开小窗；显式传 `"silent"` 才静默并关闭残留小窗）
   - `bundle`、`ability`（可选）、`displayId`（可选指定屏 ID）、`width`（默认 720）、`height`（默认 1280）、`density`（默认 2.0）、`unique`、`replace`、`waitMs`
-  - `open` / `create` / `launch` 返回中附带 `note` 字段，**明确告诉 AI 后续该传哪个 `displayId`、当前模式是什么**。
+  - `open` / `create` / `launch` 返回中附带 `note` 字段与 `targetScope`，**建屏后作用域自动锁定，后续无需再传 `displayId`**（传 `displayId:0` 才显式操作物理主屏，回执 `targetScope:"main"`）。
   - **自动容错（防 AI 卡住重试）**：
-    1. 传了不存在的 `displayId`（如瞎猜 `999`）→ 立即返回错误并附带**当前有效 `displayId` 列表**，绝不傻等 15s；
-    2. 空白虚拟屏上调用 `ui/dump` → 6s 内快速失败并明确提示先 `open`/`launch` 应用；
+    1. 传了不存在的 `displayId`（如瞎猜 `999`）→ 统一返回 HTTP `404` 并带 `hint`；
+    2. 空白虚拟屏上调用 `ui/dump` → `2.5s` 内快速失败并明确提示先 `open`/`launch` 应用（物理主屏 `displayId:0` 保留完整 `15s` 超时）；
     3. 后台托管（`entry_worker`）退后台后受 HarmonyOS AMS 后台自启动拦截（`startoption permission error 2097177`）时，星枢**自动回退 `uid=2000` shell 执行 `aa start -b <bundle> -a <短名/原名> -m <moduleName> --pi ohos.aafwk.param.displayId <did>`**，已真机实测绕过拦截并把应用直接渲染进虚拟屏；
     4. `launch` 自动从 `bm dump -n` 解析目标应用真实 `moduleName`（避免 `entry_worker` Context 把本模块名塞进 `Want` 导致 `16000001`）并优先尝试短名 Ability（部分系统应用只注册短名如 `CalculatorAbility`）。
 
@@ -1695,15 +1702,16 @@ Kill Reason:ClearSession ... callingProcessName=com.ohos.sceneboard ... bundleNa
 主界面 Ability 终止后，桌面（sceneboard）会把这个包的**所有**进程清掉，连刚起的 `:worker` 一起杀。
 所以顺序必须是「**先退主界面，延时再起 worker**」——1.2.7.33 已内置 3 秒延时，不要自己改成 0。
 
-### G5 长时任务 10 分钟判据：实测未触发
+### G5 长时任务保活真实边界（2026-12-28 实测更新）
 
-`dataTransfer` 每 5 分钟更新一次通知。真机连续运行 >10 分钟：心跳持续推进、无 `reason=12/4`、
-`ping` 正常。若要确认，看 hilog：
+`dataTransfer` 每 5 分钟更新一次通知进度（API 26.0.1 上心跳正常执行）。但在星枢作为本地空闲 HTTP 网关、缺乏真实大流量传输时，HarmonyOS `resource_schedule_service` 的 `TASK_DETECTION` 仍可能在 **~7–8 分钟后**触发系统撤回：
 
 ```
-[SP-WORKER] 长时任务被系统撤回：id=… reason=…   ← 出现才说明被撤
-reason 12=进度未更新  4=速率过低  11=违规使用  1=用户划掉通知
+TASK_DETECTION: [CheckRecord:108] dataTransfer check fail. uid 20020516
+[SP-WORKER] 长时任务被系统撤回：id=… reason=2（1=用户取消 2=系统撤回 3=删通知 4=速率过低 11=违规使用 12=进度未更新）
 ```
+
+撤回后系统会冻结后台进程（表现为 TCP `connect` 成功但 `recv` 超时、`CLOSE_WAIT` 积压）；此时需要用户切回星枢点「激活后台」或由调试侧 `aa start -b com.starpivot.hdctool.xs -a WorkerAbility` 重新唤醒。撤回或捕获 `9800005` 时星枢已自动清理定时器并置空 `/v1/ping` 的 `keepAlive`。
 
 ### G6 并发上限：>4 返回 503 是**设计**
 

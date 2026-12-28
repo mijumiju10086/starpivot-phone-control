@@ -2,7 +2,7 @@
 
 > **目标**：让 AI 在手机上开一个**独立的虚拟屏幕**（默认 `720×1280`），把应用启动到这块屏里，并在**不干扰用户主屏**的前提下完成点击、滑动、输入、截图、读 UI 树；如果开启「自动小窗旁观」，用户屏幕上会悬浮一个画中画小窗，切去聊天、看视频都能实时看 AI 在虚拟屏里干活。
 >
-> **前置条件**：安装的星枢包已签入受限 ACL 权限 `ohos.permission.ACCESS_VIRTUAL_SCREEN`（`entry` 和 `entry_worker` 模块均需声明）。若建屏返回 `403 / err 201`（缺少 `ACCESS_VIRTUAL_SCREEN` 权限），请换带 ACL 授权的签名包。
+> **前置条件**：安装的星枢包已签入受限 ACL 权限 `ohos.permission.ACCESS_VIRTUAL_SCREEN`（`entry` 和 `entry_worker` 模块均需声明）。若建屏返回 `409` 提示锁屏/息屏，请先点亮并解锁屏幕（这不是缺 ACL）；解锁态仍返回 `403 / err 201` 才是缺少 ACL 签名包。
 
 ---
 
@@ -73,39 +73,39 @@
 
 返回示例（关键字段）：
 - `ok: true`
-- `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**后续所有操作都要传它**）
+- `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**作用域会自动锁定到它，后续操作无需再传 `displayId`**；显式传 `displayId: 0` 才会操作物理主屏）
 - `reused: false`（`true` 表示复用了现有小窗）
+- `pipVisible: true/false`（真实核验系统窗口树里画中画小窗是否可见）
 - `seq: 3`、`lines: ["1|Text|设置|84,133", "2|NavRouter||360,735|click", ...]`（**已经是编号 UI 列表，并已在服务端刷新好编号表！**）
-- `note`：中文提示后续操作该传哪个 `displayId`。
+- `note`：中文提示当前小窗与作用域状态。
 
 > `lines` 每行格式：`编号|控件类型|文字|中心X,中心Y[|click]`。你不需要再发一次 `ui/dump` 就能直接点编号！
 
-### 第 2 步：在虚拟屏上执行操作（务必传 `displayId`）
+### 第 2 步：在虚拟屏上执行操作（作用域已自动锁定，无需传 `displayId`）
 
-**方式 A：MCP `star_ui_act` 或 HTTP `POST /v1/ui/act`（推荐，支持一步点编号和多步组合）**
+**方式 A：REST `POST /v1/ui/act`（MCP 为 `star_ui_act`，强烈推荐，支持一步点编号和多步 `acts`）**
 
 ```json
 {
-  "steps": "tap 4",
-  "displayId": 1065
+  "acts": "c 4; u 400"
 }
 ```
 
-- `steps: "tap 4"` 会直接点击第 1 步返回的编号 `4` 对应的位置（编号表有效期 15 秒，点击后自动失效，下次点先再 `open` 或 `ui/dump` 刷新）。
-- 也可以直接用坐标或组合动作：`"steps": "tap 360 500; wait 400; text 蓝牙耳机; key 2054"`，再配 `"displayId": 1065`。
+- `acts: "c 4"`（或 `"steps": "tap 4"`）会直接点击第 1 步返回的编号 `4` 对应的位置（编号表有效期 15 秒，动作后自动失效；每次 `acts` 回执默认直接带回最新 `lines` 编号表！）。
+- 多步确定操作直接串成一条：`"acts": "w 搜索; u 400; x 蓝牙耳机; k enter"`（无需再手动传 `displayId`）。
 - 只想要动作快、不需要每次读屏时加 `"verify": false` 或 `"view": "none"`。
 
-**方式 B：单步精确操作（都要带 `displayId`）**
+**方式 B：单步精确操作（不传 `displayId` 默认落当前锁定虚拟屏；显式 `displayId: 0` 才操作物理主屏）**
 
 | 操作 | HTTP 路径（MCP 工具名去掉 `/v1/` 换成 `star_`） | 请求体示例 |
 |---|---|---|
-| 点击 | `/v1/screen/tap` (`star_screen_tap`) | `{"x": 360, "y": 640, "displayId": 1065}` |
-| 滑动 | `/v1/screen/swipe` (`star_screen_swipe`) | `{"x1": 360, "y1": 950, "x2": 360, "y2": 350, "displayId": 1065}`（默认时长 200ms 已调优） |
-| 按键 | `/v1/screen/key` (`star_screen_key`) | `{"key": "Back", "displayId": 1065}`（鸿蒙键值：Home=1，Back=2，Enter=2054，Delete=2055） |
-| 输入文字 | `/v1/screen/text` (`star_screen_text`) | `{"text": "hello", "displayId": 1065}`（先点输入框获得焦点再输入） |
-| 等文字出现 | `/v1/ui/wait` (`star_ui_wait`) | `{"anyText": ["WLAN", "蓝牙"], "displayId": 1065, "timeout": 8000}` |
-| 刷新编号表 | `/v1/ui/dump` (`star_ui_dump`) | `{"mode": "numbered", "displayId": 1065}`（返回新的 `seq` 与 `lines`） |
-| 截虚拟屏图 | `/v1/screen/capture` (`star_screen_capture`) | `{"width": 480, "displayId": 1065}`（返回 base64 JPEG；游戏/ArkWeb 自绘页优先截图看） |
+| 点击 | `/v1/screen/tap` (`star_screen_tap`) | `{"x": 360, "y": 640}` |
+| 滑动 | `/v1/screen/swipe` (`star_screen_swipe`) | `{"x1": 360, "y1": 950, "x2": 360, "y2": 350}`（默认时长 200ms 已调优） |
+| 按键 | `/v1/screen/key` (`star_screen_key`) | `{"key": "Back"}`（虚拟屏允许 `Back=2`/`Enter=2054`/`Delete=2055`；**严禁 `Home=1`/`Power=18`/`Sleep=2600`，一律返回 `400`**） |
+| 输入文字 | `/v1/screen/text` (`star_screen_text`) | `{"text": "hello"}`（先点输入框获得焦点再输入） |
+| 等文字出现 | `/v1/ui/wait` (`star_ui_wait`) | `{"anyText": ["WLAN", "蓝牙"], "timeout": 8000}` |
+| 刷新编号表 | `/v1/ui/dump` (`star_ui_dump`) | `{"mode": "numbered"}`（返回新的 `seq` 与 `lines`；读主屏显式传 `{"displayId": 0, "mode": "numbered"}`） |
+| 截虚拟屏图 | `/v1/screen/capture` (`star_screen_capture`) | `{"width": 480}`（返回 base64 JPEG；游戏/ArkWeb 自绘页优先截图看） |
 
 ### 第 3 步：任务完成后销毁虚拟屏和小窗
 
@@ -233,10 +233,10 @@ BASE = find_base()
 1. **千万别瞎猜 `displayId`（如 999）**：`displayId` 不是固定的 `1000`，每次建屏系统会分配递增 ID（如 `1060`、`1064`）。**只用 `open`/`create` 返回的 `screenId`/`displayId` 或 `status` 查到的值**。传了不存在的 ID 会立即返回 `404`（这不是让你换数字重试，而是让你**省略 `displayId`** 或先 `create`）。
 2. **不要在 `open` / `create` 里把 `displayId` 传 `0`**：`displayId=0` 是用户正在用的物理主屏！`open` 会拒绝（`400`）。虚拟屏接口里想让星枢自动分配就**省略 `displayId` 参数**。
 3. **刚 `create` 出来一片白是正常的**：鸿蒙虚拟屏**没有自带壁纸和桌面**，刚建出来底色是纯白。所以不要只调 `create` 就期望里面有界面——请直接调 **`open` 带上 `bundle`**，或建屏后马上调 `launch` 启动应用。
-4. **操作虚拟屏时一定带上 `displayId`**：`tap`、`swipe`、`key`、`text`、`ui/dump`、`ui/act`、`screen/capture` 都支持 `displayId`；漏传 `displayId` 就会点到**用户的主屏**！编号表按屏幕隔离（`nodeTableDisplayId`），A 屏的编号不会错点到 B 屏，但编号本身 15 秒有效、点击后失效，跨轮次请先 `ui/dump {"mode":"numbered","displayId":did}` 刷新。
-5. **不要在 `open` 之后马上狂调 `ui/dump`**：`open` 已经在服务端轮询等目标 App 渲染出控件并直接返回了 `lines`。直接用它的 `lines` 或后续 `ui/act` 回执里的 `view`，能省一半时间。空白屏上 `ui/dump` 最多 6 秒就会返回 `504` 提示你先启动 App。
-6. **截图不要用 `action:"frame"`**：无头 `ImageReceiver` 返回的是原始像素流而非压缩图，AI 看图请用 `/v1/screen/capture`（参数 `{"width":480,"displayId":did}`）拿标准 JPEG base64。`ImageReceiver` 缓存帧对 `format` 的标注可能与实际字节格式不符，不要直接拿它喂视觉模型。
-7. **键码鸿蒙 ≠ Android**：Home 是 `1`（不是 3），Back 是 `2`（不是 4），Enter 是 `2054`，退格是 `2055`。建议直接用 `"key":"Back"` / `"key":"Home"` 键名。
+4. **作用域锁定与显式 `displayId`**：`open`/`create`/`launch` 后作用域会自动锁到该虚拟屏，后续 `tap`/`swipe`/`key`/`text`/`ui/dump`/`ui/act`/`screen/capture` **不传 `displayId` 默认都落在这块虚拟屏**；只有操作物理主屏时才显式传 `"displayId": 0`（返回 `targetScope: "main"`）。编号表按屏幕隔离（`nodeTableDisplayId`），15 秒有效、动作后自动作废（每次 `acts` 会回传新 `lines`）。
+5. **不要在 `open` 之后马上狂调 `ui/dump`**：`open` 已经在服务端轮询等目标 App 渲染出控件并直接返回了 `lines`。直接用它的 `lines` 或后续 `ui/act` 回执里的 `lines`，能省一半时间。空白虚拟屏上 `ui/dump` 约 `2.5s` 快速失败并提示先启动 App（物理主屏 `displayId: 0` 保留 `15s` 超时）。
+6. **截图不要用 `action:"frame"`**：无头 `ImageReceiver` 返回的是原始像素流而非压缩图，AI 看图请用 `/v1/screen/capture`（参数 `{"width":480}`）拿标准 JPEG base64。`ImageReceiver` 缓存帧对 `format` 的标注可能与实际字节格式不符，不要直接拿它喂视觉模型。
+7. **键码鸿蒙 ≠ Android，且虚拟屏禁用全局键**：Back 是 `2`（不是 4），Enter 是 `2054`，退格是 `2055`；**Home(`1`)/Power(`18`)/Sleep(`2600`) 及包含它们的任意组合键在虚拟屏上全部硬拦截返回 `400`**（`blockedKey`、`lastKeyCommand:""`、`done:[]`），回首页请用 `open` 或 `acts:"app 包名"`。
 8. **干完活一定 `destroy`**：销毁会同时关闭虚拟屏和画中画小窗，释放系统显示资源，不给你屏幕留下残留小窗。
 
 ---
@@ -251,7 +251,9 @@ BASE = find_base()
 | 返回 | 含义 | AI 应该怎么处理 |
 |---|---|---|
 | HTTP `401` `unauthorized` | 没带 token 或 token 不对 | 检查 `X-StarPivot-Token` 头是否与星枢「中枢」页显示的令牌一致（32位十六进制），不要反复重试同一个错 token。 |
-| HTTP `403` `code: 403` 提到 `ACCESS_VIRTUAL_SCREEN` / `err 201` | 当前安装的星枢包没有 `ACCESS_VIRTUAL_SCREEN` ACL 签名权限 | 告知用户需要安装带 ACL 权限的签名包；虚拟屏硬依赖该权限，重试无效。 |
+| HTTP `409` `处于锁屏` / `处于息屏`（底层 `err 201`） | 设备锁屏或息屏时系统拒绝建屏（**不是缺 ACL**） | 提示用户点亮并解锁屏幕后重试，勿换签名包。 |
+| HTTP `403` `code: 403` 提到 `ACCESS_VIRTUAL_SCREEN` / `err 201` | 解锁态下仍报 `201`，当前安装包缺 `ACCESS_VIRTUAL_SCREEN` ACL 签名权限 | 告知用户需要安装带 ACL 权限的签名包；重试无效。 |
+| HTTP `400` `虚拟屏禁止全局按键` | 在虚拟屏发了 `Home`/`Power`/`Sleep`（含 `1`/`3`/`18`/`2600` 及 `"1 0"`/`"0 18"` 等组合） | 整批已拦截（`done:[]`、`lastKeyCommand:""`）；回首页改用 `open` 或 `acts:"app 包名"`。 |
 | HTTP `404` 「未找到已安装应用包名 ...」 | `bundle` 拼写错误（如多打几个字符） | 先用 `/v1/app/list {"namesOnly":true,"filter":"关键词"}` 查正确包名（设置=`com.huawei.hmos.settings`，计算器=`com.huawei.hmos.calculator`），再重调 `open`。 |
 | HTTP `404` 「指定的 displayId 不存在」 | 传了不存在或已销毁的 `displayId` | **去掉 `displayId` 参数**，用 `action:"open"` + `bundle` 重新让星枢建屏/复用。 |
 | HTTP `404` 「当前没有活动虚拟屏且未指定 displayId」 | 调了 `launch` 但还没建屏 | 改用 `action:"open"`（它自带建屏能力）或先调 `create`。 |
@@ -283,7 +285,7 @@ BASE = find_base()
 - **点编号（单参数即点编号）**：`«click!5»` 或 `c 5` / `t 5` 都会点**编号 5**（坐标请给两个参数 `c 360,500`）
 - 点文字 / 点 id：`w 发送`（或 `w 搜索 WLAN` 整段自由文本不截断）、`tapid searchBtn`
 - 输入文字 / 输入并回车：`x 你好`（或 `«type!"你好"»`）、`textenter 你好`
-- 按键：`k back` / `k home` / `k enter` / `k del`（内部已转换为虚拟屏安全键码，绝不会串到主屏！）
+- 按键：`k back` / `k enter` / `k del`（虚拟屏 `k back` 已改为数字 4 槽 `keyEvent 2 0 0 <did>` 注入并自动回收焦点，绝不串到主屏；**`k home` / `k power` / `k sleep` 在虚拟屏上已全链路硬拦截返回 `400`**，回首页请用 `open` 或 `app <包名>`）
 - 滑动 / 等待 / 等文字 / 启动应用 / 清空输入框：
   - `s 360,950,360,350`（默认 200ms 速度已调优）
   - `u 300`（等 300ms）
@@ -309,7 +311,7 @@ BASE = find_base()
 **网关现已内置四重防护（AI 无需手动处理）**：
 1. **禁用字符串 `Back`**：所有虚拟屏 `Back`/`k back`/`key 2` 统一改用数字 4 槽 **`uitest uiInput keyEvent 2 0 0 <did>`**（真机压测主屏零串屏）；
 2. **按键前自动回收焦点**：凡 `ui/act` 含 `key`/`clear`/`text`，网关自动检查焦点窗口是否在目标 `displayId` 上；若被 PiP 小窗抢走，先向目标屏顶部状态栏空白处 `(width/2, 35)` 做一次无害点击把焦点切回虚拟屏（回执字段 `focusPrep` 可见）再发键；
-3. **虚拟屏硬拦截全局 `Home`/`Power`**：虚拟屏上发 `Home`/`key 1`/`Power`/`k power` 一律返回 **`400`** 拒绝执行（回首页请用 `open` 或 `acts:"app 包名"`）；
+3. **虚拟屏硬拦截全局 `Home`/`Power`/`Sleep`**：虚拟屏上发 `Home`/`Power`/`Sleep`（含 `1`/`3`/`18`/`2600`、前导零、`key home` 及 `"1 0"`/`"0 18"`/`"Power 0"` 等多键组合）一律整批预扫描并返回 **`400`** 拒绝执行（`done:[]`、`lastKeyCommand:""`、带 `blockedKey` 与 `hint`，零副作用；回首页请用 `open` 或 `acts:"app 包名"`）；
 4. **空虚拟屏硬拦截（`409`）与主屏自动恢复**：若上一个 App 已被返回键退出、虚拟屏变空白画布，后续 `ui/act` 一律返回 **`409` + `virtualScreenEmpty:true` + `mainScreenChanged:false` + `hint`** 拒绝执行（杜绝对着空屏继续按返回键伤到主屏）；若任何动作意外导致主屏原前台应用被切走，网关会自动执行 `restoreBundleToMain` 切回原应用并在回执附 `autoRestoredMainApp`。
 
 **AI 看到的透明回执字段**：
