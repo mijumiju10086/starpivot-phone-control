@@ -251,3 +251,60 @@ BASE = find_base()
 | HTTP `404` 「指定的 displayId 不存在」 | 传了不存在或已销毁的 `displayId` | **去掉 `displayId` 参数**，用 `action:"open"` + `bundle` 重新让星枢建屏/复用。 |
 | HTTP `404` 「当前没有活动虚拟屏且未指定 displayId」 | 调了 `launch` 但还没建屏 | 改用 `action:"open"`（它自带建屏能力）或先调 `create`。 |
 | HTTP `503` 「gateway busy」 / `查询应用信息失败` | 网关串行队列满或底层 hdc 会话瞬时繁忙 | 等 1–2 秒**串行**重试一次（不要并发重发），通常立即恢复。 |
+---
+
+## 八、【重要更新】作用域锁定（Sticky Scope）、acts 语法与默认小窗（1.2.7.38 加固版）
+
+### 1. 默认开画中画小窗（`auto_pip`）
+- **AI 通过 API 或 MCP 调用虚拟屏（`open` / `create` / `launch`）时，不传 `mode` 默认一律为 `auto_pip`（自动弹小窗）**，不再受 App 里之前是否切过 `silent` 的影响。
+- 即使星枢窗口当前在后台、没有可见主窗口，网关也会**自动短暂挂载星枢后台窗口完成小窗创建，随后自动把主屏切回你原本正在看的 App**，小窗独立悬浮在你的 App 上方实时显示。
+- 只有你**显式传 `mode: "silent"`** 时才不弹小窗。
+
+### 2. 作用域锁定：再也不用担心「AI 把主屏当成虚拟屏」！
+- 调用 `action: "open"`（或 `create` / `launch`）成功后，网关**自动进入「虚拟屏作用域」**（返回 `targetScope: "virtual_auto_scope"`）。
+- 此后你调用以下所有接口时，**如果不传 `displayId`，系统会自动落在当前锁定的这块虚拟屏上**，绝不会点错你的物理主屏：
+  - `/v1/ui/act`（含 `steps`、`acts`、`flow`）
+  - `/v1/ui/dump`、`/v1/ui/find`、`/v1/ui/wait`、`/v1/ui/dismiss`
+  - `/v1/screen/tap`、`/v1/screen/swipe`、`/v1/screen/key`、`/v1/screen/text`、`/v1/screen/capture`
+  - `/v1/app/start`、`/v1/app/startwait`
+- **想操作物理主屏**：必须**显式传 `"displayId": 0`**（或在 `star_screen_virtual` 里传 `{"action":"scope","displayId":0}` 把作用域切回主屏）。
+- **退出虚拟屏作用域**：调 `{"action":"destroy"}` 销毁虚拟屏后自动切回主屏作用域。
+- **查看当前锁定在哪块屏**：`POST /v1/screen/virtual` 传 `{"action":"scope"}` → 返回 `{"scopeDisplayId":1078,"lockedToVirtual":true}`。
+
+### 3. `acts` 超短动作串：作用域一致 + 副作用完全可见
+
+**语法（推荐直接混用简写或标准 RIL）**：
+- 点坐标：`«click!360,500»` 或简写 `c 360,500`
+- **点编号（单参数即点编号）**：`«click!5»` 或 `c 5` / `t 5` 都会点**编号 5**（坐标请给两个参数 `c 360,500`）
+- 点文字 / 点 id：`w 发送`（或 `w 搜索 WLAN` 整段自由文本不截断）、`tapid searchBtn`
+- 输入文字 / 输入并回车：`x 你好`（或 `«type!"你好"»`）、`textenter 你好`
+- 按键：`k back` / `k home` / `k enter` / `k del`（内部已转换为虚拟屏安全键码，绝不会串到主屏！）
+- 滑动 / 等待 / 等文字 / 启动应用 / 清空输入框：
+  - `s 360,950,360,350`（默认 200ms 速度已调优）
+  - `u 300`（等 300ms）
+  - `wt 登录成功 5000`（等文本 5s）
+  - `app com.huawei.hmos.settings`（在虚拟屏作用域下**定向把该 App 拉进这块虚拟屏**，自动检测并恢复主屏原前台应用，绝不抢主屏！）
+  - `clear`（清空虚拟屏当前输入框，内部使用 4 槽 `keyEvent 2072 2017 0 <did>` 与 `2055 0 0 <did>`，**不会清空主屏输入框**）
+- 混合写法也支持：`«c 100,200»; w 确定`（`«...»` 块与 `;` 分隔的简写可以混写）。
+
+**`acts` 回执里的「副作用可见」字段（默认返回 `lines` 编号表！）**：
+- `targetScope`：`virtual_auto_scope`（自动作用域落虚拟屏）/ `virtual_explicit`（显式指定虚拟屏）/ `main`（操作的是主屏）。
+- `displayId`：本次操作实际作用的屏幕 ID（AI 先看这个字段确认自己点对了屏！）。
+- `changed: true/false`：这次动作**到底有没有让当前屏幕的 UI 发生变化**（没变化说明没点中、输入无效或被拦截，别再傻乎乎地重复点同一个坐标！）。
+- `mainScreenChanged: true/false`：当本次操作目标是虚拟屏时，额外检查主屏前台主应用窗口是否意外发生了切换；若为 `true` 还会附带 `mainWarning` 提醒。
+- `scopeNote`：中文一句话说明当前作用域状态，指引下一步怎么操作。
+- `lines`（默认 `view="numbered"`，无需额外传 `view` 参数）：直接返回动作后最新的编号列表，可接着 `c N` 点下一步，无需再手动 `dump`。
+
+### 4. 底层 `keyEvent` 串屏铁律（已在网关内部修复，写自定义 shell 时必须遵守）
+鸿蒙 `uitest uiInput keyEvent` 的 CLI 参数解析有隐藏歧义：
+- **只有 `Back` / `Home` / `Power`** 支持 `keyEvent Back <did>` 两参数写法（`Enter`/`Delete` 字符串写两参数会报 `Invalid parameters`）；
+- **纯数字键码**（如回车 `2054`、删除 `2055`）若拼成 `keyEvent 2054 <did>`，系统会把 `<did>` 当成第 2 个组合修饰键，**在物理主屏执行组合键并返回 `No Error`**！
+- **正确写法（网关已全面使用）**：
+  - 单数字键定向虚拟屏：`uitest uiInput keyEvent 2054 0 0 <did>`（补 `0 0` 占位凑满 4 槽，第 4 槽才是 `displayId`）；
+  - 双键组合（如 Ctrl+A 全选）：`uitest uiInput keyEvent 2072 2017 0 <did>`（第 3 槽补 `0` 占位，第 4 槽传 `displayId`）。
+
+## 九、AI 最简「无脑安全」调用口诀
+
+> **第一步**：`star_screen_virtual` 传 `{"action":"open","bundle":"目标包名"}`（默认自动开小窗！）。
+> **第二步**：直接 `star_ui_act` 传 `{"acts":"w WLAN; u 500"}` —— **不用传 `mode`，也不用传 `displayId`**！作用域自动锁在虚拟屏，默认小窗开着，回执直接给你 `changed` 和新的编号列表 `lines`。
+> **第三步**：干完了调 `star_screen_virtual` 传 `{"action":"destroy"}` 关小窗释放屏幕，作用域自动回主屏。

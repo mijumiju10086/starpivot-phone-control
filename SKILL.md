@@ -75,7 +75,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 import json, urllib.request
 
 BASE  = 'http://<手机IP或127.0.0.1>:18790'
-TOKEN = '<星枢「中枢」页的令牌，24 位十六进制>'
+TOKEN = '<星枢「中枢」页的令牌，32 位十六进制>'
 
 def call(path, body=None, timeout=60):
     data = json.dumps(body or {}).encode()
@@ -1214,7 +1214,7 @@ def goto_setting(phone, name):
 ```
 
 ---
-## 端点速查（45 个接口，实测 26 个只读端点全通）
+## 端点速查（53 个接口，实测 26 个只读端点全通）
 
 ### 探活与自检
 `/v1/ping`（免 token，看 `broker` 字段）｜`/v1/capabilities`（能力清单）｜`/v1/doctor`（`{}` 或 `{"capture":false}`，一键分层自检 `channel uid=2000` → `display` → `ui/dump` → `capture`）
@@ -1240,7 +1240,7 @@ def goto_setting(phone, name):
 | `/v1/screen/key` | `{"key":"Back","displayId":1000}` 或 `{"key":2}`（退格 `{"key":"2055","count":10}`；也支持组合键 `"2072 2017"`） |
 | `/v1/screen/text` | `{"text":"内容","clear":true,"enter":true,"displayId":1000}`（`clear:true` 全选清空；`enter:true` 输完按回车提交，支持 `\n` 换行；无焦点也会返回 ok:true，输入后必回读校验） |
 | `/v1/screen/wake` | `{}` |
-| `/v1/screen/unlock` | `{"pin":"1234"}`（pin 可省略，回落本机保存值） |
+| `/v1/screen/unlock` | `{"pin":"<本机保存的解锁PIN，可省略>"}`（pin 可省略，回落本机保存值） |
 
 键码（鸿蒙 ≠ Android）：`1`=HOME `2`=BACK `18`=电源 `2054`=ENTER `2055`=退格删除（也可用键名 `Home`/`Back`/`Power`；**不要用 Android 的 3/4/66/67**）
 
@@ -1321,7 +1321,7 @@ def goto_setting(phone, name):
 - **两种模式（`mode` 参数，也可在 App「中枢 → 虚拟屏（实验）」界面切换默认值）**：
   | `mode` | 效果 | 适用场景 |
   |---|---|---|
-  | **`auto_pip`**（默认） | AI 建屏/启动时**自动弹出画中画小窗**（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
+  | **`auto_pip`**（API/MCP 默认） | AI 通过 API/MCP 调虚拟屏时**不传 `mode` 也默认自动弹出画中画小窗**（除非显式传 `mode:"silent"`）；即使宿主窗口在后台未显示，也会自动短暂挂载后切回原前台应用（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
   | **`silent`** | **完全不弹小窗、不拉星枢到前台**，AI 在虚拟屏后台安静操作，只回传 `lines` 编号 UI 列表。 | 用户正在别的 App 聊天/办事，不想被打断 |
 
 - **MCP 档位**：`star_screen_virtual` 在 `full`（默认）和 `core`（17 个工具）档位中**均已内置**；完整三端地址（含 DSH-Go 容器 `172.17.0.1` / `172.17.11.1` 桥接与禁代理说明）与 AI 教程见 `references/virtual-screen-ai-guide.md`。
@@ -1346,7 +1346,7 @@ def goto_setting(phone, name):
 |---|---|---|
 | app/list | 95s | 110s |
 | app/install | 65s | 80s |
-| device/memory | 50s | 65s |
+| device/memory | 25s | 30s |
 | capture/shell/ui-dump/file-read | 35s | 50s |
 | 默认 | 18s | 30s |
 

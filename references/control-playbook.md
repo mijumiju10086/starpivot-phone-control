@@ -416,14 +416,14 @@ call('/v1/ui/act', {
 r = call('/v1/screen/virtual', {
     'action': 'open',
     'bundle': 'com.huawei.hmos.settings',
-    'mode': 'auto_pip',       # 或 'silent'
+    # mode 可不传：AI 调 API/MCP 默认就是 auto_pip（自动弹小窗）；想静默才写 'mode': 'silent'
 })
 did = r['displayId']
 # r['lines'] 形如 ['1|Text|设置|84,191', '3|Column||360,316|click', ...]，服务端编号表已同步刷新！
 
-# 直接用编号或坐标操作（务必带 displayId=did，不会碰主屏！）：
-call('/v1/ui/act', {'steps': 'tap 4', 'displayId': did})
-call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'displayId': did})
+# 作用域已自动锁定到 did：后续不传 displayId 也默认落在这块虚拟屏（显式 displayId:0 才操作主屏）：
+call('/v1/ui/act', {'acts': 'c 4; u 400'})   # acts 回执自带 changed / targetScope / 最新 lines
+call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350})
 
 # 用完清理（同时关掉虚拟屏和画中画小窗）：
 call('/v1/screen/virtual', {'action': 'destroy'})
