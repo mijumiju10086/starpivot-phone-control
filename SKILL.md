@@ -84,6 +84,13 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 - `keyCode_0..9` 是数字；`keyCode_12` 是 `+`；`keyCode_18` 是 `=`（跨两行的大按钮）；`keyCode_16` 是 AC。运算符 `Button` 的 `text`/`description` 为空，`w +` 必报「未找到控件」。
 - 销毁后复核 `status.active === false` 且画中画小窗已消失。
 
+### 虚拟屏作用域：为什么 AI 还会点到主屏
+
+- `open` 成功后作用域只是「软锁」：网关把 `displayId` 记在进程内存 + 应用级 `active-vs-scope.json`；**显式传 `displayId:0` 永远直达物理主屏**。
+- 判断锁没锁住看回执：`targetScope` 必须是 `virtual_auto_scope`（或显式时 `virtual_explicit`）；`status` 里看 `scopeLocked:true` 且 `scopeDisplayId > 0`。
+- 一旦回执 `targetScope:"main"` 就是作用域失效：**立即重新 `open`，禁止在主屏继续点**。新版网关在作用域屏瞬时不可见时会 150ms 重试，确认不了就回 `404 displayId 不存在或已被销毁`，绝不静默落主屏。
+- 常见踩坑：① 自己传了 `displayId:0`；② `destroy` 之后再操作（作用域已解锁）；③ 只调 `app/start` 没先 `open`（普通启动不建屏）；④ 网关从主界面进程切到 `:worker` 时旧版会丢作用域（新版靠 `active-vs-scope.json` + 存活校验续上）。
+
 ## 2. 网关地址与鉴权
 
 | 场景 | 首选地址 | 说明 |
