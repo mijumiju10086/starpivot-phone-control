@@ -300,13 +300,23 @@ BASE = find_base()
 - `scopeNote`：中文一句话说明当前作用域状态，指引下一步怎么操作。
 - `lines`（默认 `view="numbered"`，无需额外传 `view` 参数）：直接返回动作后最新的编号列表，可接着 `c N` 点下一步，无需再手动 `dump`。
 
-### 4. 底层 `keyEvent` 串屏铁律（已在网关内部修复，写自定义 shell 时必须遵守）
-鸿蒙 `uitest uiInput keyEvent` 的 CLI 参数解析有隐藏歧义：
-- **只有 `Back` / `Home` / `Power`** 支持 `keyEvent Back <did>` 两参数写法（`Enter`/`Delete` 字符串写两参数会报 `Invalid parameters`）；
-- **纯数字键码**（如回车 `2054`、删除 `2055`）若拼成 `keyEvent 2054 <did>`，系统会把 `<did>` 当成第 2 个组合修饰键，**在物理主屏执行组合键并返回 `No Error`**！
-- **正确写法（网关已全面使用）**：
-  - 单数字键定向虚拟屏：`uitest uiInput keyEvent 2054 0 0 <did>`（补 `0 0` 占位凑满 4 槽，第 4 槽才是 `displayId`）；
-  - 双键组合（如 Ctrl+A 全选）：`uitest uiInput keyEvent 2072 2017 0 <did>`（第 3 槽补 `0` 占位，第 4 槽传 `displayId`）。
+### 4. 底层 `keyEvent` 串屏铁律（真机实测双重陷阱，已在网关内部彻底修复）
+
+鸿蒙 `uitest uiInput keyEvent` 实测存在**两个独立的串屏陷阱**：
+- **陷阱 A（参数槽歧义）**：纯数字键码若拼成两参数 `keyEvent 2054 <did>`，系统把 `<did>` 当第 2 个组合修饰键，在主屏执行组合键并返回 `No Error`；
+- **陷阱 B（字符串 `Back` 走全局导航焦点通道，本次 DSH-Go 事故根因）**：`uitest uiInput keyEvent Back <did>` 虽然 CLI 文档写了支持 `displayId`，**但字符串 `Back` 实际派发给了「当前持有输入焦点的窗口」**！开了 `auto_pip` 小窗后焦点在小窗（PiP）上，AI 没先点虚拟屏就直接发 `k back`，返回键会把星枢宿主窗口关掉、把主屏应用顶退后台（出现 `changed:false, mainScreenChanged:true`）。另外 **`Home` 键无论是字符串还是数字 4 槽都是全局键**，按下去一律把物理主屏切回桌面。
+
+**网关现已内置四重防护（AI 无需手动处理）**：
+1. **禁用字符串 `Back`**：所有虚拟屏 `Back`/`k back`/`key 2` 统一改用数字 4 槽 **`uitest uiInput keyEvent 2 0 0 <did>`**（真机压测主屏零串屏）；
+2. **按键前自动回收焦点**：凡 `ui/act` 含 `key`/`clear`/`text`，网关自动检查焦点窗口是否在目标 `displayId` 上；若被 PiP 小窗抢走，先向目标屏顶部状态栏空白处 `(width/2, 35)` 做一次无害点击把焦点切回虚拟屏（回执字段 `focusPrep` 可见）再发键；
+3. **虚拟屏硬拦截全局 `Home`/`Power`**：虚拟屏上发 `Home`/`key 1`/`Power`/`k power` 一律返回 **`400`** 拒绝执行（回首页请用 `open` 或 `acts:"app 包名"`）；
+4. **空虚拟屏硬拦截（`409`）与主屏自动恢复**：若上一个 App 已被返回键退出、虚拟屏变空白画布，后续 `ui/act` 一律返回 **`409` + `virtualScreenEmpty:true` + `mainScreenChanged:false` + `hint`** 拒绝执行（杜绝对着空屏继续按返回键伤到主屏）；若任何动作意外导致主屏原前台应用被切走，网关会自动执行 `restoreBundleToMain` 切回原应用并在回执附 `autoRestoredMainApp`。
+
+**AI 看到的透明回执字段**：
+- `requestedDisplayId`：调用方显式传入的 `displayId`（未传则为 `-1`）；
+- `effectiveDisplayId`：本次实际生效并下发命令的屏幕 ID（`targetScope` 同款目标屏）；
+- `lastKeyCommand`：实际拼发给 `uitest` 的完整按键命令（例如 `uitest uiInput keyEvent 2 0 0 1106`），一眼验证没有走全局通道；
+- `pipVisible`（`star_screen_virtual` `open`/`create`/`launch` 返回）：真实检查系统窗口管理器里小窗是否挂载可见（不再只看 `note` 文案）；显式 `mode:"silent"` 还会自动关闭残留旧小窗。
 
 ## 九、AI 最简「无脑安全」调用口诀
 

@@ -19,7 +19,7 @@
 | `403` | ① 调用管控拦截（能力组关闭、轻量/详细档拦截、App 独立授权不覆盖该路径）；② `/v1/shell` 未开启时调用 shell；③ 虚拟屏缺少 `ACCESS_VIRTUAL_SCREEN` 权限（系统 `err 201` 映射为 `403`）；④ `/v1/net/http` 命中内网拦截 `blocked-host` | `{"ok":false,"code":403,...}` 或 `stage:"guard"` | 看 `stage` 与错误文案区分：是权限 ACL 问题（换带 ACL 的包）、还是用户管控设置（让用户在「中枢」放开对应组）、还是别用 `/v1/net/http` 调内网 |
 | `404` | ① 路由不存在（`unknown endpoint`）；② 包名未安装/无入口 Ability；③ 传入的虚拟屏 `displayId` 不存在；④ `launch` 时没有活动虚拟屏 | `{"ok":false,"code":404,"error":"..."}` | 包名错 → 调 `/v1/app/list {"namesOnly":true,"filter":"关键词"}`；`displayId` 不存在 → 去掉 `displayId` 重新 `open` |
 | `405` | HTTP 方法不是 `POST`（例如用 GET 调业务端点） | 空 body | 所有星枢业务端点统一用 **`POST`**（`GET`/`HEAD` 会触发 `method` 检查，`OPTIONS` 仅用于 CORS 预检） |
-| `409` | 状态冲突：`/v1/ui/record` 重复 `start`、`stop` 时没有录制、`session` 不匹配 | `{"ok":false,"code":409,"error":"..."}` | 先查录制状态 `action:"status"`，按当前会话 `session` 停掉或恢复再操作 |
+| `409` | ① 录制状态冲突（`/v1/ui/record`）；② **虚拟屏为空保护**：目标虚拟屏里最后一个 App 已被返回键退出成空白画布，为防止继续按键误触物理主屏，网关拦截本次操作并返回 `virtualScreenEmpty:true`、`mainScreenChanged:false` | `{"ok":false,"code":409,"error":"虚拟屏当前为空...","hint":"..."}` | 若需继续操作，调 `star_screen_virtual` `open`（带 `bundle`）或 `ui/act` 的 `acts:"app 包名"` 重新把应用拉进虚拟屏，**切勿继续按返回键** |
 | `413` | 请求体超过 3MB 上限，或 `/v1/file/write` 单次内容超过 `98304`（96KB）字符 | `{"ok":false,"code":413,"error":"content 过大..."}` | 文件分片写入（每次 `<90KB`），或改走 `push` 文件接口 |
 | `500` | 网关内部异常、UI 树解析失败、`ui/act` 步骤中途失败（找不到文字/编号失效/步骤非法）、虚拟屏底层创建失败（未归入 403/501 的其它错误） | `{"ok":false,"code":500,"error":"..."}`（可能带 `done` 和 `stopped`） | 看 `error` 与 `done`：`ui/act` 失败时 `done` 里列出已执行成功的步骤，**不要从头重跑整段**，从失败的那步之后接着做 |
 | `501` | 设备不支持虚拟屏能力（`display.createVirtualScreen` 抛系统 `err 801`，映射为 `501`） | 错误文案含 `当前设备不支持虚拟屏能力（err 801）` | 该设备/系统版本不支持虚拟屏，告知用户改用普通主屏自动化，重试无效 |

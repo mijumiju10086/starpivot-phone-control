@@ -24,6 +24,18 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > | 4 | 点一次就 `dump` 一次、每步单开一轮对话 | **一条 `ui/act` 合并多步**（`{"steps":"taptext 搜索; wait 350; clear; text STAR; wait 500"}`）+ `/v1/ui/find` 精确找控件；减少模型往返次数（每次模型思考耗时 3–8 秒，占总耗时 82%） | HiLog 实测 |
 > | 5 | 聊天回车直接发消息 / 容器内查 `app/list` 切回 | **搜索框用 `textenter`（或 `enter:true`）直接提交；QQ/微信等聊天框回车是换行，必须在 `ui/act` 末尾加 `taptext 发送`（或 `tapid sendBtn`）**。若你在卓易通容器（如 DSH Go）里运行，容器 App 不在 `app/list` 内，别遍历找自己切回 | 真机实测 |
 >
+> **【防过度思考·极速执行提示词】（可直接复制给任何正在操控手机的 AI 当系统提示）**：
+>
+> ```text
+> 你在用手机自动化执行具体任务，不是在做研究。严格执行以下提速纪律：
+> 1. 不要预写长篇计划、不要复述规则或工具文档，每次思考控制在 3 行以内，直接发工具调用。
+> 2. 已知目标 App 包名时，第一步直接 star_screen_virtual {"action":"open","bundle":"包名"}（默认 auto_pip 自动弹画中画小窗，pipVisible:true 即小窗已真实可见），不要先调 app/list 查包名、不要先截图试探。
+> 3. 上一步返回的 lines 编号表直接用来点编号（acts 用 c 编号），只要回执 changed:true 就不要额外 dump 或截图反复确认。
+> 4. 能确定的连续动作合并到一条 acts 字符串一次跑完（例：{"acts":"w 搜索; u 300; x 蓝牙耳机; k enter"}），不要一步一次对话往返。
+> 5. 报错处理：先看返回的 hint 字段按提示改一次；同一个动作失败两次立刻换坐标点击或向用户求助，严禁连续重试 3 次同一动作（尤其严禁连按返回键试错）。
+> 6. 虚拟屏里：禁用全局 Home / Power 键（会切主屏桌面或锁屏），回首页用 open 或 acts:"app 包名"；若收到 409 且 virtualScreenEmpty:true，说明虚拟屏里的 App 已被退出，重新 open 即可，切勿继续点或按返回键。
+> ```
+
 > **两个必读模板文件，写脚本前先看**：
 > - `references/control-playbook.md` —— 正确写法硬模板（照着抄就能跑通，30–60 秒级完成）
 - `references/virtual-screen-ai-guide.md` —— **虚拟屏 + 画中画小窗完整 AI 教程**（鸿蒙本机 / DSH-Go 容器 / 电脑三端地址、`open` 一步直达模板、`auto_pip`/`silent` 模式、作用域锁定、`acts` 副作用可见）
@@ -1350,7 +1362,7 @@ def goto_setting(phone, name):
   | **`auto_pip`**（API/MCP 默认） | AI 通过 API/MCP 调虚拟屏时**不传 `mode` 也默认自动弹出画中画小窗**（除非显式传 `mode:"silent"`）；即使宿主窗口在后台未显示，也会自动短暂挂载后切回原前台应用（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
   | **`silent`** | **完全不弹小窗、不拉星枢到前台**，AI 在虚拟屏后台安静操作，只回传 `lines` 编号 UI 列表。 | 用户正在别的 App 聊天/办事，不想被打断 |
 
-- **MCP 档位**：`star_screen_virtual` 在 `full`（默认）和 `core`（17 个工具）档位中**均已内置**；完整三端地址（含 DSH-Go 容器 `172.17.0.1` / `172.17.11.1` 桥接与禁代理说明）与 AI 教程见 `references/virtual-screen-ai-guide.md`。
+- **MCP 档位与按键安全（最新真机实测修复）**：`star_screen_virtual` 在 `full` 和 `core` 档均已内置；回执含 **`pipVisible:true/false`**（真实查询系统窗口树核实小窗可见，不是只看内存标志）。`k back`/`key 2` 内部统一用数字 4 槽 `uitest uiInput keyEvent 2 0 0 <did>` 注入（字符串 `Back` 两参数写法会走全局导航发给焦点 PiP 小窗导致误关星枢窗口串到主屏，已禁用），并在按键前自动把焦点从小窗收回虚拟屏；**虚拟屏硬拦截全局 Home/Power（返回 400）**，回首页请用 `open` 或 `app <包名>`。虚拟屏为空（App 被退出）时 `ui/act` 返回 `409` 拦截防误触主屏。完整教程见 `references/virtual-screen-ai-guide.md`。
 - **接口全参数**（`POST /v1/screen/virtual` / MCP `star_screen_virtual`）：
   - `action`：`open`（推荐，一步建屏+启动+返回 `lines` 与 `seq`）/ `create` / `launch` / `status` / `list` / `destroy` / `frame` / `surface` / `restore_surface`
   - `mode`：`"auto_pip"` | `"silent"`（不传则读 App 内用户选择的默认模式）
