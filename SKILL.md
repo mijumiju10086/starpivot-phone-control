@@ -137,8 +137,8 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 | 简写 | 含义 |
 |---|---|
-| `c` / `click` / `t` / `tap` | 编号或 `x,y` 坐标点击 |
-| `n` / `tapn` | 按 `numbered` 编号点击 |
+| `c` / `click` / `tap` | `x,y` 坐标点击（如 `c 640,1400`） |
+| `t` / `n` / `tapn` | 按 `numbered` 编号点击（如 `t 3`；**不要传 `x,y`**） |
 | `i` / `tapid` | 按控件 `id` 点击（运算符等无文字按钮必须用这个） |
 | `w` / `taptext` | **仅按控件文字**点击（无文字按钮会报「未找到控件」） |
 | `x` / `type` | 向焦点输入框输入文本 |
