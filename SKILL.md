@@ -26,6 +26,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 >
 > **两个必读模板文件，写脚本前先看**：
 > - `references/control-playbook.md` —— 正确写法硬模板（照着抄就能跑通，30–60 秒级完成）
+- `references/virtual-screen-ai-guide.md` —— **虚拟屏 + 画中画小窗完整 AI 教程**（鸿蒙本机 / DSH-Go 容器 / 电脑三端地址、`open` 一步直达模板、`auto_pip`/`silent` 模式、避坑铁律与报错速查）
 > - `references/uitest-facts-and-cross-project-lessons.md` —— uitest 事实表 + 7 个 GitHub 同类项目的可借鉴做法
 >
 > **核心提速四件套**（把 240 KB 交互压成 < 2 KB、把 20 轮对话压成 2–4 次）：
@@ -1323,6 +1324,7 @@ def goto_setting(phone, name):
   | **`auto_pip`**（默认） | AI 建屏/启动时**自动弹出画中画小窗**（基于 `@ohos.PiPWindow`，免新 `SYSTEM_FLOAT_WINDOW` ACL）；**若小窗已开着直接复用当前屏幕（`reused:true`）**，不闪断、AI 操作直接落在用户正在看的小窗里。切去其他 App 小窗仍悬浮在屏幕角落。 | 用户想盯着 AI 干活、看它在虚拟屏里点什么 |
   | **`silent`** | **完全不弹小窗、不拉星枢到前台**，AI 在虚拟屏后台安静操作，只回传 `lines` 编号 UI 列表。 | 用户正在别的 App 聊天/办事，不想被打断 |
 
+- **MCP 档位**：`star_screen_virtual` 在 `full`（默认）和 `core`（17 个工具）档位中**均已内置**；完整三端地址（含 DSH-Go 容器 `172.17.0.1` / `172.17.11.1` 桥接与禁代理说明）与 AI 教程见 `references/virtual-screen-ai-guide.md`。
 - **接口全参数**（`POST /v1/screen/virtual` / MCP `star_screen_virtual`）：
   - `action`：`open`（推荐，一步建屏+启动+返回 `lines` 与 `seq`）/ `create` / `launch` / `status` / `list` / `destroy` / `frame` / `surface` / `restore_surface`
   - `mode`：`"auto_pip"` | `"silent"`（不传则读 App 内用户选择的默认模式）
@@ -1816,7 +1818,7 @@ capture width=1000
 | 6 | `/v1/shell` 报「未开启」 | 「中枢」页手动开 |
 | 7 | 坐标不对 | 优先 dump 取 bounds，不要目测 |
 | 8 | 卓易通容器连不上 | 需开「局域网访问」；容器 NAT 可能只到 `SYN_RECV` |
-| 9 | 虚拟屏不可用 | 个人开发者无解，见「虚拟屏」一节 |
+| 9 | 虚拟屏建屏报 403 / err 201 | 安装包未签入 `ACCESS_VIRTUAL_SCREEN` ACL；换带 ACL 的包后直接用 `star_screen_virtual` `open`（详见 `references/virtual-screen-ai-guide.md`） |
 | 10 | 换版本 token 变 | 各版本 preferences 独立，取 token 要按当前包路径 |
 | 11 | 客户端超时太短把网关打坏 | 8s 超时连打重端点 → 串行队列堵死，30 分钟不自愈。**必须按分档超时表** |
 | 12 | 没插 USB 就以为网关挂了 | 走热点 `192.168.43.1:18790` 与 USB 无关。**先看 `ipconfig` 有没有 `192.168.43.x`** |

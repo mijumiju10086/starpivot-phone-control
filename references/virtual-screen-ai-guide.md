@@ -1,0 +1,253 @@
+﻿# 虚拟屏（Virtual Screen）AI 完整使用教程（星枢 1.2.7.38+）
+
+> **目标**：让 AI 在手机上开一个**独立的虚拟屏幕**（默认 `720×1280`），把应用启动到这块屏里，并在**不干扰用户主屏**的前提下完成点击、滑动、输入、截图、读 UI 树；如果开启「自动小窗旁观」，用户屏幕上会悬浮一个画中画小窗，切去聊天、看视频都能实时看 AI 在虚拟屏里干活。
+>
+> **前置条件**：安装的星枢包已签入受限 ACL 权限 `ohos.permission.ACCESS_VIRTUAL_SCREEN`（`entry` 和 `entry_worker` 模块均需声明）。若建屏返回 `403 / err 201`（缺少 `ACCESS_VIRTUAL_SCREEN` 权限），请换带 ACL 授权的签名包。
+
+---
+
+## 一、先选对你所在的「接入地址」（三种环境）
+
+虚拟屏本身**不需要电脑**——星枢在手机后台直连本机 `hdcd`（`channel = "local"`，`uid=2000` shell 权限）完成建屏、启动与操控。AI 只要能通过网络（本机回环、内部网桥或热点）连上星枢网关即可。
+
+| AI 运行环境 | 推荐 REST 地址 | 推荐 MCP 地址 | 注意事项 |
+|---|---|---|---|
+| **鸿蒙本机原生 AI**（与星枢同在鸿蒙系统侧，如原生 Agent / 鸿蒙版 DSH） | `http://127.0.0.1:18790` | `http://127.0.0.1:18790/mcp` | **纯本机自联**，无需开「局域网访问」，不依赖电脑和热点。 |
+| **DSH-Go / 卓易通安卓容器内的 AI** | `http://172.17.0.1:18790` 或 `http://172.17.11.1:18790` | `http://172.17.0.1:18790/mcp` 或 `http://172.17.11.1:18790/mcp` | 1. 容器里 `127.0.0.1` 是容器自己，**绝不能填 `127.0.0.1` 或 `192.168.43.1`**！必须填手机内核桥接 IP `172.17.0.1`（首选探测）或 `172.17.11.1`。<br>2. 需在星枢「中枢」页开启 **「局域网访问」**（使网关监听 `0.0.0.0`）。<br>3. **必须禁用 HTTP 代理**（`urllib.request.ProxyHandler({})`），否则内网请求会被容器的 `HTTP_PROXY` 转去代理端口报 502。 |
+| **电脑上的 AI（走手机热点）** | `http://192.168.43.1:18790` | `http://192.168.43.1:18790/mcp` | 需开启「局域网访问」，电脑连的是手机热点。若电脑设了全局 HTTP 代理，请对 `192.168.43.1` 绕过代理。 |
+| **电脑上的 AI（走 HDC 隧道，最稳）** | `http://127.0.0.1:18790` | `http://127.0.0.1:18790/mcp` | 无需开「局域网访问」。首次先 `hdc tconn 192.168.43.1:5555`（或插 USB），再执行 `hdc fport tcp:18790 tcp:18790`。 |
+
+> **鉴权与开关规则**：
+> - 除 `/v1/ping` 和 `/v1/capabilities` 外，所有请求（含 `/mcp`）必须带请求头 `X-StarPivot-Token: <32位令牌>`（也支持 `Authorization: Bearer <令牌>`）。
+> - 开了「局域网访问」后，无 token 或 token 错误的请求一律返回 **HTTP 401**。
+> - 「局域网访问」改动监听地址（`127.0.0.1` ↔ `0.0.0.0`）后，**需重启星枢后台会话（或重启网关）生效**。
+
+### MCP 配置模板（直接可用）
+
+```json
+{
+  "mcpServers": {
+    "starpivot": {
+      "httpUrl": "http://127.0.0.1:18790/mcp",
+      "headers": {
+        "X-StarPivot-Token": "<星枢「中枢」页的32位令牌>"
+      },
+      "timeout": 180000,
+      "trust": true
+    }
+  }
+}
+```
+
+- **工具档位**：`star_screen_virtual` 在 MCP `full` 档（默认）和 `core` 精简档中**均已内置**，无需手动指定 `profile` 或额外请求头。
+- **MCP 超时**：客户端 `timeout` 建议设为 `180000`（ms），覆盖虚拟屏建屏与冷启动最坏耗时。
+
+---
+
+## 二、先搞懂两种模式（`mode`）
+
+调用 `star_screen_virtual` 时可以传 `mode` 参数，也可以在星枢 App「中枢 → 虚拟屏（实验）」卡片里切换默认模式：
+
+| `mode` | 效果 | 适合什么时候用 |
+|---|---|---|
+| **`auto_pip`**（默认） | 自动弹出**画中画小窗**让用户实时看 AI 干活。若已有小窗且未要求重建，**直接复用同一块屏幕和小窗**（`reused:true`），AI 的点击滑动立刻出现在用户眼前的浮窗里。切到其他 App 小窗依然悬浮在屏幕角落。 | 用户想盯着 AI 操作、演示、教学 |
+| **`silent`** | **后台静默运行**：不弹小窗、不把星枢主界面拉到前台，绝不打扰用户正在使用的 App。AI 通过返回的 `lines` 编号列表判断屏幕内容并操作。 | 用户正在聊天、看视频、工作或睡觉 |
+
+---
+
+## 三、AI 标准调用闭环（三步搞定，照抄即可）
+
+**核心原则：不要分很多小步自己摸索，优先用一步直达 `open`。**
+
+### 第 1 步：一步建屏 + 启动应用（返回编号列表）
+
+调用 HTTP `POST /v1/screen/virtual` 或 MCP 工具 `star_screen_virtual`，参数相同：
+
+```json
+{
+  "action": "open",
+  "bundle": "com.huawei.hmos.settings",
+  "mode": "auto_pip"
+}
+```
+
+返回示例（关键字段）：
+- `ok: true`
+- `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**后续所有操作都要传它**）
+- `reused: false`（`true` 表示复用了现有小窗）
+- `seq: 3`、`lines: ["1|Text|设置|84,133", "2|NavRouter||360,735|click", ...]`（**已经是编号 UI 列表，并已在服务端刷新好编号表！**）
+- `note`：中文提示后续操作该传哪个 `displayId`。
+
+> `lines` 每行格式：`编号|控件类型|文字|中心X,中心Y[|click]`。你不需要再发一次 `ui/dump` 就能直接点编号！
+
+### 第 2 步：在虚拟屏上执行操作（务必传 `displayId`）
+
+**方式 A：MCP `star_ui_act` 或 HTTP `POST /v1/ui/act`（推荐，支持一步点编号和多步组合）**
+
+```json
+{
+  "steps": "tap 4",
+  "displayId": 1065
+}
+```
+
+- `steps: "tap 4"` 会直接点击第 1 步返回的编号 `4` 对应的位置（编号表有效期 15 秒，点击后自动失效，下次点先再 `open` 或 `ui/dump` 刷新）。
+- 也可以直接用坐标或组合动作：`"steps": "tap 360 500; wait 400; text 蓝牙耳机; key 2054"`，再配 `"displayId": 1065`。
+- 只想要动作快、不需要每次读屏时加 `"verify": false` 或 `"view": "none"`。
+
+**方式 B：单步精确操作（都要带 `displayId`）**
+
+| 操作 | HTTP 路径（MCP 工具名去掉 `/v1/` 换成 `star_`） | 请求体示例 |
+|---|---|---|
+| 点击 | `/v1/screen/tap` (`star_screen_tap`) | `{"x": 360, "y": 640, "displayId": 1065}` |
+| 滑动 | `/v1/screen/swipe` (`star_screen_swipe`) | `{"x1": 360, "y1": 950, "x2": 360, "y2": 350, "displayId": 1065}`（默认时长 200ms 已调优） |
+| 按键 | `/v1/screen/key` (`star_screen_key`) | `{"key": "Back", "displayId": 1065}`（鸿蒙键值：Home=1，Back=2，Enter=2054，Delete=2055） |
+| 输入文字 | `/v1/screen/text` (`star_screen_text`) | `{"text": "hello", "displayId": 1065}`（先点输入框获得焦点再输入） |
+| 等文字出现 | `/v1/ui/wait` (`star_ui_wait`) | `{"anyText": ["WLAN", "蓝牙"], "displayId": 1065, "timeout": 8000}` |
+| 刷新编号表 | `/v1/ui/dump` (`star_ui_dump`) | `{"mode": "numbered", "displayId": 1065}`（返回新的 `seq` 与 `lines`） |
+| 截虚拟屏图 | `/v1/screen/capture` (`star_screen_capture`) | `{"width": 480, "displayId": 1065}`（返回 base64 JPEG；游戏/ArkWeb 自绘页优先截图看） |
+
+### 第 3 步：任务完成后销毁虚拟屏和小窗
+
+调用 `POST /v1/screen/virtual` 或 MCP `star_screen_virtual`：
+
+```json
+{"action": "destroy"}
+```
+
+销毁会自动关闭虚拟屏与画中画小窗（返回 `active: false`，系统中不留残留小窗）。**不要长期占着虚拟屏不管。**
+
+---
+
+## 四、完整可运行 Python 客户端模板（三端通用）
+
+```python
+import json
+import urllib.request
+
+# 1. 按你的环境修改 BASE（三选一）：
+# 鸿蒙原生本机：
+BASE = "http://127.0.0.1:18790"
+# DSH-Go / 卓易通安卓容器（禁用代理）：
+# BASE = "http://172.17.11.1:18790"
+# 电脑热点直连（开启局域网访问）：
+# BASE = "http://192.168.43.1:18790"
+
+TOKEN = "<填写你的32位令牌>"
+# 禁用系统代理，防止本机/内网请求被 HTTP_PROXY 劫持
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call(path, body=None, timeout=60):
+    data = json.dumps(body or {}).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Connection": "close",
+        "X-StarPivot-Token": TOKEN,
+    }
+    req = urllib.request.Request(BASE + path, data=data, headers=headers, method="POST")
+    with OPENER.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def run_virtual_task():
+    # 1) 一步建屏并启动设置（自动小窗旁观）
+    r = call("/v1/screen/virtual", {
+        "action": "open",
+        "bundle": "com.huawei.hmos.settings",
+        "mode": "auto_pip",
+    })
+    if not r.get("ok"):
+        raise RuntimeError("open failed: " + str(r))
+
+    did = r["displayId"]
+    print("虚拟屏 displayId =", did, "编号行数 =", len(r.get("lines", [])))
+    print("前几行控件:", (r.get("lines") or [])[:5])
+
+    try:
+        # 2) 在虚拟屏上滑动（不影响主屏！）
+        sw = call("/v1/screen/swipe", {
+            "x1": 360, "y1": 950, "x2": 360, "y2": 350, "displayId": did,
+        })
+        print("滑动结果:", sw.get("ok"))
+
+        # 3) 需要最新编号表时重新 dump（mode='numbered' 会自动刷新编号表）
+        d = call("/v1/ui/dump", {"mode": "numbered", "displayId": did})
+        print("最新编号表 seq=", d.get("seq"), "前3行=", (d.get("lines") or [])[:3])
+
+        # 4) 按编号点击（例如点第 1 个编号，仅作演示请换成你确认要点的编号）
+        # call("/v1/ui/act", {"steps": "tap 1", "displayId": did})
+    finally:
+        # 5) 务必销毁收尾
+        call("/v1/screen/virtual", {"action": "destroy"})
+
+
+if __name__ == "__main__":
+    run_virtual_task()
+```
+
+### DSH-Go 容器内自动探测网关写法（防止换网桥 IP）
+
+```python
+import json, urllib.request
+
+TOKEN = "<填写你的32位令牌>"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+H = {"Content-Type": "application/json", "Connection": "close", "X-StarPivot-Token": TOKEN}
+
+def find_base():
+    for b in ("http://172.17.0.1:18790", "http://172.17.11.1:18790"):
+        try:
+            req = urllib.request.Request(b + "/v1/ping", data=b"{}", headers=H, method="POST")
+            with OPENER.open(req, timeout=5) as r:
+                if json.loads(r.read().decode("utf-8")).get("ok"):
+                    return b
+        except Exception:
+            pass
+    raise RuntimeError("容器连不上星枢：请检查星枢后台是否在运行、是否已开启「局域网访问」")
+
+BASE = find_base()
+```
+
+---
+
+## 五、`/v1/screen/virtual` 所有 action 参数速查
+
+| `action` | 必填/常用参数 | 说明 |
+|---|---|---|
+| **`open`** | `bundle`（必填）、`mode`、`replace`、`width/height/density`、`waitMs`、`ability`、`displayId` | **AI 首选**。一步完成建屏（或复用）+ 定向启动 App + 等节点就绪（早返回）+ 返回 `lines` 编号表和 `note`。包名不存在或不存在的 `displayId` 会立即返回 `404` 友好错误。 |
+| `create` | `width`(默认720)、`height`(默认1280)、`density`(默认2.0)、`unique`、`replace`、`mode` | 只创建虚拟屏。若 `auto_pip` 模式下已有活动虚拟屏且 `replace` 不为 `true`，会直接复用；显式 `replace:true` 则先停旧小窗再重建。 |
+| `launch` | `bundle`（必填）、`displayId`（不传则用当前活动虚拟屏）、`ability`、`mode` | 把指定应用定向启动到已存在的虚拟屏（不会自动弹新屏；`mode` 为 `auto_pip` 时会确保小窗开着）。 |
+| `status` / `list` | 无 | 查询当前虚拟屏状态（`screenId`、`active`、`displays` 全部屏幕列表）。若本进程未持有虚拟屏但系统里有星枢自建的虚拟屏，会自动对齐识别。 |
+| `destroy` | 无 | 销毁虚拟屏并彻底关闭画中画小窗。 |
+| `surface` / `restore_surface` / `frame` | `surfaceId` / 无 | 高级调试接口（手动切换 Surface / 读无头接收器缓存帧）。AI 截图请直接用 `/v1/screen/capture` + `displayId`。 |
+
+**`replace` 复用语义一句话**：
+- 不传 `replace` 且 `mode="auto_pip"` 且未指定 `width/height/density` → **复用当前屏与小窗**（画面不闪断）。
+- 传 `replace: true` 或自定义了 `width/height/density` → **先关旧小窗、重建新屏**，返回 `reused: false`。
+
+---
+
+## 六、AI 最容易踩的 8 个坑（必读铁律）
+
+1. **千万别瞎猜 `displayId`（如 999）**：`displayId` 不是固定的 `1000`，每次建屏系统会分配递增 ID（如 `1060`、`1064`）。**只用 `open`/`create` 返回的 `screenId`/`displayId` 或 `status` 查到的值**。传了不存在的 ID 会立即返回 `404`（这不是让你换数字重试，而是让你**省略 `displayId`** 或先 `create`）。
+2. **不要在 `open` / `create` 里把 `displayId` 传 `0`**：`displayId=0` 是用户正在用的物理主屏！`open` 会拒绝（`400`）。虚拟屏接口里想让星枢自动分配就**省略 `displayId` 参数**。
+3. **刚 `create` 出来一片白是正常的**：鸿蒙虚拟屏**没有自带壁纸和桌面**，刚建出来底色是纯白。所以不要只调 `create` 就期望里面有界面——请直接调 **`open` 带上 `bundle`**，或建屏后马上调 `launch` 启动应用。
+4. **操作虚拟屏时一定带上 `displayId`**：`tap`、`swipe`、`key`、`text`、`ui/dump`、`ui/act`、`screen/capture` 都支持 `displayId`；漏传 `displayId` 就会点到**用户的主屏**！编号表按屏幕隔离（`nodeTableDisplayId`），A 屏的编号不会错点到 B 屏，但编号本身 15 秒有效、点击后失效，跨轮次请先 `ui/dump {"mode":"numbered","displayId":did}` 刷新。
+5. **不要在 `open` 之后马上狂调 `ui/dump`**：`open` 已经在服务端轮询等目标 App 渲染出控件并直接返回了 `lines`。直接用它的 `lines` 或后续 `ui/act` 回执里的 `view`，能省一半时间。空白屏上 `ui/dump` 最多 6 秒就会返回 `504` 提示你先启动 App。
+6. **截图不要用 `action:"frame"`**：无头 `ImageReceiver` 返回的是原始像素流而非压缩图，AI 看图请用 `/v1/screen/capture`（参数 `{"width":480,"displayId":did}`）拿标准 JPEG base64。`ImageReceiver` 缓存帧对 `format` 的标注可能与实际字节格式不符，不要直接拿它喂视觉模型。
+7. **键码鸿蒙 ≠ Android**：Home 是 `1`（不是 3），Back 是 `2`（不是 4），Enter 是 `2054`，退格是 `2055`。建议直接用 `"key":"Back"` / `"key":"Home"` 键名。
+8. **干完活一定 `destroy`**：销毁会同时关闭虚拟屏和画中画小窗，释放系统显示资源，不给你屏幕留下残留小窗。
+
+---
+
+## 七、常见报错速查表
+
+| 返回 | 含义 | AI 应该怎么处理 |
+|---|---|---|
+| HTTP `401` `unauthorized` | 没带 token 或 token 不对 | 检查 `X-StarPivot-Token` 头是否与星枢「中枢」页显示的令牌一致（32位十六进制），不要反复重试同一个错 token。 |
+| HTTP `403` `code: 403` 提到 `ACCESS_VIRTUAL_SCREEN` / `err 201` | 当前安装的星枢包没有 `ACCESS_VIRTUAL_SCREEN` ACL 签名权限 | 告知用户需要安装带 ACL 权限的签名包；虚拟屏硬依赖该权限，重试无效。 |
+| HTTP `404` 「未找到已安装应用包名 ...」 | `bundle` 拼写错误（如多打几个字符） | 先用 `/v1/app/list {"namesOnly":true,"filter":"关键词"}` 查正确包名（设置=`com.huawei.hmos.settings`，计算器=`com.huawei.hmos.calculator`），再重调 `open`。 |
+| HTTP `404` 「指定的 displayId 不存在」 | 传了不存在或已销毁的 `displayId` | **去掉 `displayId` 参数**，用 `action:"open"` + `bundle` 重新让星枢建屏/复用。 |
+| HTTP `404` 「当前没有活动虚拟屏且未指定 displayId」 | 调了 `launch` 但还没建屏 | 改用 `action:"open"`（它自带建屏能力）或先调 `create`。 |
+| HTTP `503` 「gateway busy」 / `查询应用信息失败` | 网关串行队列满或底层 hdc 会话瞬时繁忙 | 等 1–2 秒**串行**重试一次（不要并发重发），通常立即恢复。 |

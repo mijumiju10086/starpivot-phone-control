@@ -401,34 +401,51 @@ call('/v1/ui/act', {
 
 ## 十三、虚拟屏 + 画中画小窗操控范式（1.2.7.38 真机实测）
 
+> **完整 AI 教程（地址选择 / 三端配置 / 所有参数 / 8 条避坑铁律 / 报错速查）请直接读**：
+> **`references/virtual-screen-ai-guide.md`**
+
 > 前置条件：安装包已签入 `ohos.permission.ACCESS_VIRTUAL_SCREEN` ACL（否则建屏返回 `201 → 403`）。
 > 模式选择：「自动小窗旁观 `auto_pip`」（默认，自动弹出/复用画中画小窗让用户实时看）或「后台静默 `silent`」（绝不弹窗、绝不打断用户当前界面）。
 > App「中枢 → 虚拟屏（实验）」卡片可直接切换默认模式，AI 也可在每次调用时传 `mode` 覆盖。
+> MCP `core`（17 个工具）与 `full`（52 个工具）**均已包含 `star_screen_virtual`**。
 
 ### 一步直达模板（AI 首选，1~2.5 秒出结果）
 
 ```python
-# 一次调用完成：建屏（若 auto_pip 下已有小窗则直接复用）+ 启动 App + 等就绪 + 返回编号 UI 列表
+# 一次调用完成：建屏（若 auto_pip 下已有小窗且未传 replace:true 则直接复用）+ 启动 App + 等就绪 + 返回编号 UI 列表
 r = call('/v1/screen/virtual', {
     'action': 'open',
     'bundle': 'com.huawei.hmos.settings',
     'mode': 'auto_pip',       # 或 'silent'
 })
 did = r['displayId']
-# r['lines'] 形如 ['1|Text|设置|84,191', '3|Column||360,316|click', ...]，已刷新编号表！
+# r['lines'] 形如 ['1|Text|设置|84,191', '3|Column||360,316|click', ...]，服务端编号表已同步刷新！
 
-# 直接用编号或坐标操作（务必带 displayId=did，不会碰主屏）：
+# 直接用编号或坐标操作（务必带 displayId=did，不会碰主屏！）：
 call('/v1/ui/act', {'steps': 'tap 4', 'displayId': did})
 call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'displayId': did})
 
-# 用完清理：
+# 用完清理（同时关掉虚拟屏和画中画小窗）：
 call('/v1/screen/virtual', {'action': 'destroy'})
 ```
 
 ### 分步模板（需要自定义分辨率时才用）
 
+```python
+# 1. 创建独立虚拟屏
+vs = call('/v1/screen/virtual', {
+    'action': 'create',
+    'width': 720, 'height': 1280, 'density': 2.0,
+    'unique': True, 'replace': True, 'mode': 'silent',
+})
+did = vs['screenId']
+
+# 2. 先把目标 App 推进虚拟屏（新建的空白屏本身没有桌面，底色为纯白）
+call('/v1/screen/virtual', {'action': 'launch', 'bundle': 'com.huawei.hmos.settings', 'displayId': did})
+call('/v1/ui/wait', {'anyText': ['设置', 'WLAN'], 'displayId': did, 'timeout': 8000})
+
 # 3. 隔离操控（主屏完全不受影响）
-call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'duration': 200, 'displayId': did})
+call('/v1/screen/swipe', {'x1': 360, 'y1': 950, 'x2': 360, 'y2': 350, 'displayId': did})
 shot = call('/v1/screen/capture', {'width': 480, 'displayId': did})
 tree = call('/v1/ui/dump', {'mode': 'numbered', 'displayId': did})
 call('/v1/screen/key', {'key': 'Back', 'displayId': did})
@@ -439,7 +456,6 @@ call('/v1/screen/virtual', {'action': 'destroy'})
 
 ### 压测与速度基线（`VYG-AL30` / API 26）
 
-- **10 轮生命周期压测**（销毁 → 重建 + 自动弹小窗 → 启设置 → 截屏）：`10/10` 成功、小窗 `10/10` 弹出、零崩溃零泄漏（`create+PiP` p50 `2,170 ms`，结束 `displays=[0]`）。
-- **70 次高频并发锤击**：`snapshot_display` ×20 p50 `486 ms`、`dumpLayout -b` ×20 p50 `681 ms`、`keyEvent Back` ×5 p50 `507 ms`。
-- **`swipe` 速度陷阱**：`uitest uiInput swipe` 第 5 参数是 `velocity`（`px/s`，`200–40000`），不是 `ms`！传原始 `250` 会拖到 `3,872 ms`；星枢 `1.2.7.38` 默认时长已调优为 `200 ms`（`720×1280` 虚拟屏 `600 px` 滑动自动换算 `3000 px/s`，实测 `~650–780 ms`；`vel=8000` 可压到 `539 ms`）。
-- **已知细节**：`ImageReceiver` 即使配 `JPEG` 仍返回原始像素缓冲（`3,932,160 B`），截图一律走 `/v1/screen/capture` + `displayId`；`snapshot_display -i` 必须带等比 `-h`（星枢 `1.2.7.38` 已自动查询 `display.getAllDisplays()` 解决）。
+- **真实 MCP 实测**（`star_screen_virtual open` / `star_ui_act`）：`open`（`auto_pip` 弹出小窗并回 27 行编号控件）约 `1.28 s`；`silent` 后台静默 `open` 约 `0.6–1.4 s`；复用小窗切应用约 `0.75 s`；`star_ui_act` 虚拟屏滑动约 `490 ms`；`destroy` 约 `275 ms`（小窗即刻全部关闭）。
+- **`swipe` 速度陷阱**：`uitest uiInput swipe` 第 5 参数是 `velocity`（`px/s`，`200–40000`），不是 `ms`！传原始 `250` 会拖到 `3,872 ms`；星枢 `1.2.7.38` 默认时长已调优为 `200 ms`。
+- **已知细节**：AI 截图一律走 `/v1/screen/capture` + `displayId`（标准 JPEG），不要用 `frame` 读 `ImageReceiver` 原始像素缓冲；传错包名或不存在的 `displayId` 会毫秒级返回 `404` 并附提示，AI 应去掉 `displayId` 或查包名，不要瞎猜数字重试。
