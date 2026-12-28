@@ -19,13 +19,13 @@
 | `403` | ① 调用管控拦截（能力组关闭、轻量/详细档拦截、App 独立授权不覆盖该路径）；② `/v1/shell` 未开启时调用 shell；③ 虚拟屏缺少 `ACCESS_VIRTUAL_SCREEN` 权限（系统 `err 201` 映射为 `403`）；④ `/v1/net/http` 命中内网拦截 `blocked-host` | `{"ok":false,"code":403,...}` 或 `stage:"guard"` | 看 `stage` 与错误文案区分：是权限 ACL 问题（换带 ACL 的包）、还是用户管控设置（让用户在「中枢」放开对应组）、还是别用 `/v1/net/http` 调内网 |
 | `404` | ① 路由不存在（`unknown endpoint`）；② 包名未安装/无入口 Ability；③ 传入的虚拟屏 `displayId` 不存在；④ `launch` 时没有活动虚拟屏 | `{"ok":false,"code":404,"error":"..."}` | 包名错 → 调 `/v1/app/list {"namesOnly":true,"filter":"关键词"}`；`displayId` 不存在 → 去掉 `displayId` 重新 `open` |
 | `405` | HTTP 方法不是 `POST`（例如用 GET 调业务端点） | 空 body | 所有星枢业务端点统一用 **`POST`**（`GET`/`HEAD` 会触发 `method` 检查，`OPTIONS` 仅用于 CORS 预检） |
-| `409` | ① 录制状态冲突（`/v1/ui/record`）；② **虚拟屏为空保护**：目标虚拟屏里最后一个 App 已被返回键退出成空白画布，为防止继续按键误触物理主屏，网关拦截本次操作并返回 `virtualScreenEmpty:true`、`mainScreenChanged:false` | `{"ok":false,"code":409,"error":"虚拟屏当前为空...","hint":"..."}` | 若需继续操作，调 `star_screen_virtual` `open`（带 `bundle`）或 `ui/act` 的 `acts:"app 包名"` 重新把应用拉进虚拟屏，**切勿继续按返回键** |
+| `409` | ① 录制状态冲突（`/v1/ui/record`）；② **虚拟屏为空保护**：目标虚拟屏里最后一个 App 已被返回键退出成空白画布，为防止继续按键误触物理主屏，网关拦截本次操作并返回 `virtualScreenEmpty:true`、`mainScreenChanged:false`；③ **锁屏/息屏态建屏被拒**：`createVirtualScreen` 抛 `err 201` 但实测 `screenLock.isScreenLocked()` 或 `!power.isActive()`，不再误报缺少 `ACCESS_VIRTUAL_SCREEN` ACL | `{"ok":false,"code":409,"error":"...","hint":"..."}` | 虚拟屏为空 → `open`（带 `bundle`）或 `acts:"app 包名"` 重启应用；锁屏/息屏 → 提示用户点亮并解锁屏幕后重试，勿换签名包 |
 | `413` | 请求体超过 3MB 上限，或 `/v1/file/write` 单次内容超过 `98304`（96KB）字符 | `{"ok":false,"code":413,"error":"content 过大..."}` | 文件分片写入（每次 `<90KB`），或改走 `push` 文件接口 |
 | `500` | 网关内部异常、UI 树解析失败、`ui/act` 步骤中途失败（找不到文字/编号失效/步骤非法）、虚拟屏底层创建失败（未归入 403/501 的其它错误） | `{"ok":false,"code":500,"error":"..."}`（可能带 `done` 和 `stopped`） | 看 `error` 与 `done`：`ui/act` 失败时 `done` 里列出已执行成功的步骤，**不要从头重跑整段**，从失败的那步之后接着做 |
 | `501` | 设备不支持虚拟屏能力（`display.createVirtualScreen` 抛系统 `err 801`，映射为 `501`） | 错误文案含 `当前设备不支持虚拟屏能力（err 801）` | 该设备/系统版本不支持虚拟屏，告知用户改用普通主屏自动化，重试无效 |
 | `502` | 上游设备通道执行失败（如截屏 `/v1/screen/capture` 失败、布局读取失败） | `{"ok":false,"code":502,"error":"..."}` | 检查屏幕是否熄灭/锁屏（先调 `/v1/screen/wake`），稍后单条重试一次 |
 | `503` | ① 网关并发队列满（`pending >= 4` 或 MCP 队列满）；② `Gateway.resolveMainTarget` 查询包信息时底层 shell 通道繁忙/超时 | `{"ok":false,"code":503,"error":"gateway busy..."}` 或 `查询应用信息失败` | 客户端做**串行队列**（一次只发一个请求），等 1–2 秒后单条重试 |
-| `504` | 网关按路径分档超时熔断（触发 `Gateway.reset()` 中止会话），或步骤内部超时（如 `waittext` 超时、空白虚拟屏 `dumpUi` 6s 超时） | `{"ok":false,"code":504,"error":"gateway timeout"}` 或 `请求已超时中止` | **严禁立刻并发重发**（旧会话刚被 reset）；等 1 秒单条重试，若反复超时说明界面卡住或虚拟屏是空白屏（先 `open` 启动 App） |
+| `504` | 网关按路径分档超时熔断（触发 `Gateway.reset()` 中止会话），或步骤内部超时（如 `waittext` 超时、空白虚拟屏 `dumpUi` 2.5s 超时、物理主屏 `displayId:0` 15s 超时） | `{"ok":false,"code":504,"error":"gateway timeout"}` 或 `请求已超时中止` | **严禁立刻并发重发**（旧会话刚被 reset）；等 1 秒单条重试，若反复超时说明界面卡住或虚拟屏是空白屏（先 `open` 启动 App） |
 
 ---
 
@@ -60,6 +60,7 @@
 | `编号已失效：...（请先 /v1/ui/dump mode=numbered 重新取号）`（HTTP 500 或 400 取决于分支） | `tap N` 距上次取号超过 15 秒、中间做过其他动作、越界、或跨屏编号不匹配 | 重新调 `{"action":"open","bundle":...}`（自动刷新编号）或 `/v1/ui/dump {"mode":"numbered"}`（不传 `displayId` 默认读当前作用域虚拟屏）再点新编号 |
 | `displayId=0 是物理主屏；action=open 仅用于虚拟屏...` | 在 `star_screen_virtual` `open` 时传了 `displayId:0` | **省略 `displayId`**，让 `open` 自动分配虚拟屏 ID |
 | `mode 仅支持 auto_pip（自动小窗旁观）或 silent（后台静默）` | `mode` 拼成了别的词（如 `pip`、`background`） | 只填 `"auto_pip"` 或 `"silent"`（或不传，默认 `auto_pip`） |
+| `虚拟屏禁止全局按键（Home/Power/Sleep ...）` | 在虚拟屏作用域（`displayId > 0`）尝试注入 `Home` / `Power` / `Sleep`（含 `1`/`3`/`18`/`2600`、前导零、`key home`、多键组合如 `"1 0"`/`"18 0"`/`"Power 0"`）；网关整批预扫描拦截并回传 `blockedKey`、`lastKeyCommand: ""`、`done: []` | 回首页改用 `star_screen_virtual {"action":"open","bundle":"包名"}` 或 `acts:"app 包名"`，严禁在虚拟屏注入全局键 |
 | `content 过大` | `/v1/file/write` 超 96KB | 分片写文件 |
 
 ### 3.2 目标与资源类（HTTP 404）
@@ -80,7 +81,7 @@
 
 | 系统错误码 / 文本 | 含义 | 触发场景 | 解决办法 |
 |---|---|---|---|
-| **`201`**（`Permission denied` / `ACCESS_VIRTUAL_SCREEN`） | 缺少受限权限 `ohos.permission.ACCESS_VIRTUAL_SCREEN` | 安装的包没有申请或没被授权 ACL，调 `display.createVirtualScreen` 抛 `201`（星枢映射为 `403`） | **换带 `ACCESS_VIRTUAL_SCREEN` ACL 的签名包**（`profile` 的 `allowed-acls` 里必须含该权限），重试代码无效 |
+| **`201`**（`Permission denied` / `ACCESS_VIRTUAL_SCREEN`） | ① **优先排查锁屏/息屏**：锁屏状态下调用 `display.createVirtualScreen` 也会抛 `err 201`（星枢现已自动检测并改报 HTTP `409` 锁屏说明）；② 解锁态仍报 `201` 才是缺少受限权限 `ohos.permission.ACCESS_VIRTUAL_SCREEN`（星枢映射为 `403`） | 锁屏/息屏态误报误判；或安装包未申请/未获批 ACL | 若同包此前刚建屏成功 → 先点亮并解锁屏幕后重试；否则换带 `ACCESS_VIRTUAL_SCREEN` ACL 的签名包（`profile` 的 `allowed-acls` 里必须含该权限） |
 | **`801`**（`Capability not supported`） | 设备不支持该能力 | 设备系统不支持虚拟屏（映射为 HTTP `501`）或画中画 | 换设备或走主屏后台方案，重试无效 |
 | **`401`**（系统 API 参数错误） | `display.createVirtualScreen` 参数不合法 | `density` 太小/太大、`width`/`height` 超出系统允许范围、传了非整数 | 使用默认 `width:720, height:1280, density:2.0`，或适当调小分辨率 |
 | **`1400001`**（Invalid displayId） | 指定的显示 ID 在系统里不存在 | `snapshot_display -i <did>` 或 `setSurface` 时目标虚拟屏已被销毁 | 调 `action:"status"` 或 `listDisplays()` 查当前存在的 `id`，不要复用旧的 `displayId` |
