@@ -69,3 +69,7 @@
 **方式一（推荐）**：把 `SKILL.md` 放进你的 AI 助手的 skills 目录，它会按需自动加载。
 
 **方式二**：直接把 `SKILL.md` 整份贴给 AI，它读完就会用。
+
+## 错误码速查
+
+完整错误码与排障指南见 [`references/error-codes.md`](references/error-codes.md)。

@@ -26,7 +26,8 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 >
 > **两个必读模板文件，写脚本前先看**：
 > - `references/control-playbook.md` —— 正确写法硬模板（照着抄就能跑通，30–60 秒级完成）
-- `references/virtual-screen-ai-guide.md` —— **虚拟屏 + 画中画小窗完整 AI 教程**（鸿蒙本机 / DSH-Go 容器 / 电脑三端地址、`open` 一步直达模板、`auto_pip`/`silent` 模式、避坑铁律与报错速查）
+- `references/virtual-screen-ai-guide.md` —— **虚拟屏 + 画中画小窗完整 AI 教程**（鸿蒙本机 / DSH-Go 容器 / 电脑三端地址、`open` 一步直达模板、`auto_pip`/`silent` 模式、作用域锁定、`acts` 副作用可见）
+- `references/error-codes.md` —— **错误码完整速查表（AI 排障必读）**：HTTP 状态码、MCP `-32xxx` 码、400/404 具体文案、虚拟屏 `201/801/1400001`、画中画 `1300013`（宿主窗口未显示）/`1300034`、AMS `2097177`/`10104001`、BMS `9568xxx` 全系、SSRF `blocked-host` 与 `uitest` CLI 文本报错全收录
 > - `references/uitest-facts-and-cross-project-lessons.md` —— uitest 事实表 + 7 个 GitHub 同类项目的可借鉴做法
 >
 > **核心提速四件套**（把 240 KB 交互压成 < 2 KB、把 20 轮对话压成 2–4 次）：
@@ -69,13 +70,38 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 ---
 
+## 常见错误码速览（完整版必读 `references/error-codes.md`）
+
+> **排障第一步**：凡返回 JSON 里带 `hint` 字段，**直接按 `hint` 做**（网关已自动为已知底层错误附带修复建议）。
+> **铁律**：HTTP 200 不一定业务成功（看 `ok` 与 `out` 里有没有 `error:`）；`uitest` 报 `Invalid display id.` 时退出码也是 0！
+
+| 码 / 文本 | 含义 | 一句话处理 |
+|---|---|---|
+| `401` / `-32001` | 令牌缺失或不匹配 | 核对 `X-StarPivot-Token` 头与星枢「中枢」32 位令牌 |
+| `403` + `err 201` / `ACCESS_VIRTUAL_SCREEN` | 包缺虚拟屏 ACL 签名权限 | 换带 `ACCESS_VIRTUAL_SCREEN` 的 Debug ACL 签名包（重试代码无效） |
+| `403` + `blocked-host` | `/v1/net/http` 禁止访问内网/回环（SSRF 防护） | 调星枢本机接口请直接发 HTTP 到 `BASE`，别绕道 `/v1/net/http` |
+| `404` 未找到应用 / 包名错 | `bundle` 写错或未安装 | 用 `star_app_list(namesOnly=true, filter=关键词)` 查真包名 |
+| `404` 指定的 displayId 不存在 | 传了已销毁或不存在的 `displayId` | 去掉 `displayId` 调 `open` 让星枢自动建屏（当前作用域会自动锁定新屏） |
+| `400` `displayId=0 是物理主屏` | 在 `open` 里传了 `displayId:0` | `open` 里省略 `displayId`；想点主屏请在 `ui/act` 里显式传 `displayId:0` |
+| `400` `acts 解析失败` / `acts、flow 与 steps 互斥` | `acts` 格式错或参数混传 | 只传一个；用 `c x,y`（坐标）、`c 5`（编号5）、`w 文字`、`x 文本`、`k back`、`u 300` |
+| `503` `gateway busy` / `-32002` / `-32003` | 队列满或排队超时（未执行） | 串行请求，等 1 秒单条重发 |
+| `-32004` / `504` `gateway timeout` | 执行超时（`-32004` 时动作可能已部分执行！） | **先 `ui/dump` 或截图确认现场再决定下一步**，绝不盲目重发 tap/text |
+| `2097177` | AMS 拦截后台自启动 | 改用 `star_screen_virtual open`（内置 uid=2000 shell + `--pi displayId` 绕过） |
+| `10104001` | Ability 不存在（包名错 / Ability 名错 / `-m` 模块名错） | 别自己编 `-a` 或 `-m`；用 `open` 或 `aa start -b <包名> -a <bm查出的mainAbility>`（不带 `-m`） |
+| `9568322` `not trusted app source` | `app_gallery` 市场包被拿去侧载 | **终局，别重试**；换 Debug ACL 包侧载 |
+| `9568257` / `9568269` / `9568289` / `9568273` | pkcs7 签名不符 / 路径权限无效 / ACL 未获批 / 版本冲突 | `9568269` 可 `chmod 644` 重试；其余重签匹配证书或核对 profile |
+| `1300013`（底层 `mainWindow is not shown` / WMS `1010`） | 星枢宿主窗口在后台未显示，系统拒绝创建 PiP（多数不是权限开关问题） | 用 `star_screen_virtual open`（会自动短暂拉起宿主窗口挂载小窗再切回原 App） |
+| `1300034` | 与已有悬浮窗冲突 | 先 `destroy` 关旧小窗再 `open` |
+
+---
+
 ## 附录 A：30 秒上手（新 AI 从这里开始）
 
 ```python
 import json, urllib.request
 
 BASE  = 'http://<手机IP或127.0.0.1>:18790'
-TOKEN = '<星枢「中枢」页的令牌，32 位十六进制>'
+TOKEN = '<星枢「中枢」页的令牌，32 位十六进制>'  # 报错先看响应里的 hint 字段，完整错误码表见 references/error-codes.md
 
 def call(path, body=None, timeout=60):
     data = json.dumps(body or {}).encode()

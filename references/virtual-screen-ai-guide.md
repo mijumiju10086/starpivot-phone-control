@@ -243,6 +243,11 @@ BASE = find_base()
 
 ## 七、常见报错速查表
 
+> **全量错误码速查表（含 MCP `-32xxx`、BMS `9568xxx`、PiP `1300013/1300034`、AMS `2097177/10104001`、uitest CLI 文本报错等全部收录）见同目录 [`error-codes.md`](./error-codes.md)。**
+> 网关已在所有失败响应里自动追加 `hint` 字段，AI 遇到报错先读 `hint` 即可直接执行修复动作。
+
+
+
 | 返回 | 含义 | AI 应该怎么处理 |
 |---|---|---|
 | HTTP `401` `unauthorized` | 没带 token 或 token 不对 | 检查 `X-StarPivot-Token` 头是否与星枢「中枢」页显示的令牌一致（32位十六进制），不要反复重试同一个错 token。 |
