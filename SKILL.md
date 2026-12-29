@@ -114,9 +114,9 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 | action | 说明 |
 |---|---|
-| `open` | 一步建屏/复用 → 启动 `bundle` → 等就绪 → 直接返回编号 `lines`；默认 `mode:"auto_pip"`，显式 `mode:"silent"` 才静默。若建屏时宿主窗口在后台，系统拒绝弹小窗（`1300013`）会回 `pipVisible:false` + `pipWarning`（虚拟屏仍在后台正常运行，切到星枢后台页会自动补弹小窗）。默认复用现有屏；`replace:true` 或自定义 `width/height/density` 强制新建 |
+| `open` | 一步建屏/复用 → 启动 `bundle` → 等就绪 → 直接返回编号 `lines`；默认 `mode:"auto_pip"`，显式 `mode:"silent"` 才静默。`pipVisible` 会校验 `boundScreenId === currentScreenId` 且 WMS 真实可见；若建屏时宿主窗口在后台（`1300013`）回 `pipVisible:false` + `pipWarning`；若检测到另一进程残留的旧小窗会额外回 `stalePipDetected:true`（新版星枢主界面已通过轻量 `vsWatchTimer` 自动关闭旧小窗）。默认复用现有屏；`replace:true` 或自定义 `width/height/density` 强制新建 |
 | `status` / `list` | 查当前 `active`、`screenId`、`surfaceBound`、`pipVisible`；不触发隐式绑定 |
-| `destroy` | 先停 PiP 小窗、再销毁虚拟屏、清作用域锁；回执 `pipStopped:true/false` |
+| `destroy` | 先停 PiP 小窗、再销毁虚拟屏、清作用域锁；回执 `pipStopped:true/false` 如实核验 WMS（若仍检测到跨进程残留旧小窗则回 `pipStopped:false` + `stalePipDetected:true`） |
 | `scope` / `frame` / `surface` / `restore_surface` | 作用域与 Surface 底层操作 |
 
 - `displayId:0` 是物理主屏；`open` 里传 `displayId:0` 返回 400。

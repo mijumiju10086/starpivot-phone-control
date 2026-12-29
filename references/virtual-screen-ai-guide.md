@@ -75,7 +75,8 @@
 - `ok: true`
 - `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**作用域会自动锁定到它，后续操作无需再传 `displayId`**；显式传 `displayId: 0` 才会操作物理主屏）
 - `reused: false`（`true` 表示复用了现有小窗）
-- `pipVisible: true/false`（真实核验系统窗口树里画中画小窗是否可见）
+- `pipVisible: true/false`（严格核验当前进程 `boundScreenId === currentScreenId` **且** 系统窗口树里存在可见 `pip_window`，不再把残留的旧屏小窗误判为可见）
+- `stalePipDetected: true`（仅当检测到另一进程遗留的旧画中画小窗悬浮在屏幕上时返回，附 `pipWarning`；新版星枢主界面会在 `:worker` 建新屏/销毁时自动关掉旧小窗）
 - `seq: 3`、`lines: ["1|Text|设置|84,133", "2|NavRouter||360,735|click", ...]`（**已经是编号 UI 列表，并已在服务端刷新好编号表！**）
 - `note`：中文提示当前小窗与作用域状态。
 
@@ -115,7 +116,7 @@
 {"action": "destroy"}
 ```
 
-销毁会自动关闭虚拟屏与画中画小窗（返回 `active: false`，系统中不留残留小窗）。**不要长期占着虚拟屏不管。**
+销毁会自动关闭虚拟屏与画中画小窗（返回 `active: false`；`pipStopped: true/false` 会如实复核系统 WMS 是否还有残留 `pip_window`，若检测到跨进程残留旧小窗则返回 `pipStopped: false` + `stalePipDetected: true`）。**不要长期占着虚拟屏不管。**
 
 ---
 
