@@ -24,6 +24,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 3. **建屏后作用域自动锁定**：后续 `ui/act`、`tap`、`swipe`、`key`、`dump` 不传 `displayId` 均落在该虚拟屏；显式 `displayId:0` 才操作物理主屏。`open` 回执自带 `lines` 编号表，直接用，别反复 `dump`/截图。
 4. **一条 `acts` 串完确定动作**：例 `i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_12; i keyCode_3; i keyCode_18`（计算器 12+3=15）；减少模型往返（每次思考 3–8s，占总耗时 80%+）。
 5. **遇错只看 `hint` 改一次**：同一动作失败两次立刻换坐标或报告用户，**严禁连按返回键试错**。若 `409 virtualScreenEmpty:true` 说明虚拟屏里的 App 被退出了，重新 `open`；若 `409` 提示锁屏/息屏，请用户解锁后再试（不是缺 ACL）。
+6. **硬止损（防埋头空转）**：同一目标超过 **3 步未实质推进**，或连续失败 **2 次**，或 `/v1/ping` 超时，**立刻先用 1 句话向用户汇报当前卡点与已完成进度**，禁止在长对话里闷头烧 token。新任务建议开新对话，推理档用低/中档（长对话 >200K token + 高推理档会严重拖慢每步响应）。
 
 ## 1. 30 秒上手（完整可照抄脚本）
 
@@ -113,7 +114,7 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 | action | 说明 |
 |---|---|
-| `open` | 一步建屏/复用 → 启动 `bundle` → 等就绪 → 直接返回编号 `lines`；默认 `mode:"auto_pip"`，显式 `mode:"silent"` 才静默。默认复用现有屏；`replace:true` 或自定义 `width/height/density` 强制新建 |
+| `open` | 一步建屏/复用 → 启动 `bundle` → 等就绪 → 直接返回编号 `lines`；默认 `mode:"auto_pip"`，显式 `mode:"silent"` 才静默。若建屏时宿主窗口在后台，系统拒绝弹小窗（`1300013`）会回 `pipVisible:false` + `pipWarning`（虚拟屏仍在后台正常运行，切到星枢后台页会自动补弹小窗）。默认复用现有屏；`replace:true` 或自定义 `width/height/density` 强制新建 |
 | `status` / `list` | 查当前 `active`、`screenId`、`surfaceBound`、`pipVisible`；不触发隐式绑定 |
 | `destroy` | 先停 PiP 小窗、再销毁虚拟屏、清作用域锁；回执 `pipStopped:true/false` |
 | `scope` / `frame` / `surface` / `restore_surface` | 作用域与 Surface 底层操作 |
@@ -139,7 +140,7 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 | 简写 | 含义 |
 |---|---|
 | `c` / `click` / `tap` | `x,y` 坐标点击（如 `c 640,1400`） |
-| `t` / `n` / `tapn` | 按 `numbered` 编号点击（如 `t 3`；**不要传 `x,y`**） |
+| `t` / `n` / `tapn` | 按 `numbered` 编号点击（如 `t 3`；**不要传 `x,y`**；编号表 **60s** 内有效，动作后会清空，失效报错会明示「过期/越界/跨屏/已执行动作」） |
 | `i` / `tapid` | 按控件 `id` 点击（运算符等无文字按钮必须用这个） |
 | `w` / `taptext` | **仅按控件文字**点击（无文字按钮会报「未找到控件」） |
 | `x` / `type` | 向焦点输入框输入文本 |
