@@ -94,7 +94,7 @@
 | 错误码 / 日志 | 真实原因 | 解决办法 |
 |---|---|---|
 | **`1300012`** | 系统未允许本应用画中画 / 设备或窗口状态不允许启动 PiP | 在系统「设置 → 应用 → 星枢 → 画中画」确认已开启 |
-| **`1300013`**（底层 WMS `ValidatePiPCreateParams: mainWindow is not shown. create failed. err: 1010`） | **绝大多数情况不是用户关了权限，而是星枢宿主窗口在后台未显示（`mainWindow` 处于 hide 状态）**，系统规定 PiP 必须依附 shown 主窗口创建 | **AI 无需手动处理**：调 `star_screen_virtual open`（默认 `auto_pip`）时网关会自动检测该错误，**短暂拉起星枢 `WorkerAbility` 窗口挂载小窗后，自动切回你原来的主屏应用**。若手动在代码里调 `PiPWindow.startPictureInPicture`，必须先确保宿主 Ability 在前台 `onForeground` 状态 |
+| **`1300013`**（底层 WMS `ValidatePiPCreateParams: mainWindow is not shown. create failed. err: 1010`） | **绝大多数情况不是用户关了权限，而是星枢宿主窗口在后台未显示（`mainWindow` 处于 hide 状态）**，系统规定 PiP 必须依附 shown 主窗口创建 | 调 `open`（默认 `auto_pip`）若宿主窗口在后台会诚实降级返回 `pipVisible:false` + `pipWarning`（**虚拟屏仍在后台正常运转**，不抢夺用户前台屏幕）；切到「星枢后台」窗口可触发 `onForeground` 补弹小窗，或显式传 `mode:"silent"`。若在代码里手动调 `PiPWindow.startPictureInPicture`，须确保宿主 Ability 在前台 `onForeground` 状态 |
 | **`1300034`** | 与已有悬浮窗或另一个 PiP 窗口冲突（系统限制同类窗口叠加） | 先调 `star_screen_virtual {"action":"destroy"}`（或 `VirtualScreenPiP.stop()`）关闭旧小窗，再重新 `open` |
 | `pip_window is starting` | 小窗正在启动中（状态 `state:2`） | 稍等 500ms 再操作即可，不要连续调 `startPiP()` |
 

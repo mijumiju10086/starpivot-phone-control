@@ -46,7 +46,7 @@
 
 ## 二、先搞懂两种模式（`mode`）
 
-调用 `star_screen_virtual` 时可以传 `mode` 参数，也可以在星枢 App「中枢 → 虚拟屏（实验）」卡片里切换默认模式：
+调用 HTTP `POST /v1/screen/virtual` 或 MCP `star_screen_virtual` 时可传 `mode` 参数（API/MCP 默认均为 `auto_pip`，App 界面卡片中的默认模式仅用于主界面手动点「创建并启动」）：
 
 | `mode` | 效果 | 适合什么时候用 |
 |---|---|---|
@@ -265,7 +265,7 @@ BASE = find_base()
 
 ### 1. 默认开画中画小窗（`auto_pip`）
 - **AI 通过 API 或 MCP 调用虚拟屏（`open` / `create` / `launch`）时，不传 `mode` 默认一律为 `auto_pip`（自动弹小窗）**，不再受 App 里之前是否切过 `silent` 的影响。
-- 即使星枢窗口当前在后台、没有可见主窗口，网关会先做一次轻量唤醒尝试；若系统后台限制拒绝（`1300013`），会**诚实降级返回 `pipVisible:false` + `pipWarning`**（虚拟屏仍在后台正常运行，不劫持主屏），切到星枢后台页后将自动补弹小窗。
+- 当星枢宿主窗口当前在后台、没有可见 `mainWindow` 时，系统后台限制会拒绝（`1300013`），网关**诚实降级返回 `pipVisible:false` + `pipWarning`**（虚拟屏仍在后台正常运行，不劫持主屏），切到「星枢后台」窗口后将自动补弹小窗（若创建时传 `mode:"silent"` 则切前台也保持静默不弹）。
 - 只有你**显式传 `mode: "silent"`** 时才不弹小窗。
 
 ### 2. 作用域锁定：再也不用担心「AI 把主屏当成虚拟屏」！
