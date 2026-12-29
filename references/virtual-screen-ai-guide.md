@@ -275,8 +275,14 @@ BASE = find_base()
   - `/v1/screen/tap`、`/v1/screen/swipe`、`/v1/screen/key`、`/v1/screen/text`、`/v1/screen/capture`
   - `/v1/app/start`、`/v1/app/startwait`
 - **想操作物理主屏**：必须**显式传 `"displayId": 0`**（或在 `star_screen_virtual` 里传 `{"action":"scope","displayId":0}` 把作用域切回主屏）。
+  - **边界提醒（2026-12-29 真机实测）**：活动虚拟屏存在时，`POST /v1/ui/dump {"displayId":0}` 会返回 **409 `mainScreenBusy:true`**（防止主屏 dump 卡死串行队列）；但 `tap`/`swipe`/`text`/`key`/`act`/`capture` 若显式传 `displayId:0`，会**直接执行在真实物理主屏**（作为主动逃生口，切勿为了“探测主屏”随便传 `displayId:0`）。
+- **观察接口作用域回执**：`1.2.7.38+` 起 `/v1/screen/capture` 与 `/v1/ui/find` 的成功回执同样统一返回 `targetScope` 与 `displayId`，方便 AI 核验截图/查找命中哪块屏。
+- **常见误传已快速拦截（HTTP 400）**：
+  - 把 `acts`/`steps` 误传给 `/v1/screen/virtual`（无 `action`）→ 返回 400 并提示改调 `POST /v1/ui/act`（不再静默回 `200 status`）。
+  - `open` 误传 `app` 字段（如 `{"action":"open","app":"calculator"}`）→ 返回 400 并提示改用 `bundle` 传完整包名。
 - **退出虚拟屏作用域**：调 `{"action":"destroy"}` 销毁虚拟屏后自动切回主屏作用域。
 - **查看当前锁定在哪块屏**：`POST /v1/screen/virtual` 传 `{"action":"scope"}` → 返回 `{"scopeDisplayId":1078,"lockedToVirtual":true}`。
+- **计算器实测提示（真机算出 `579`）**：后台计算器可能复用旧表达式，算前务必先点 AC（`keyCode_16`），再按数字/运算符：`tapid keyCode_16; tapid keyCode_16; tapid keyCode_1; tapid keyCode_2; tapid keyCode_3; tapid keyCode_12; tapid keyCode_4; tapid keyCode_5; tapid keyCode_6; tapid keyCode_18; u 400`（其中 `keyCode_12` 为 `+`，`keyCode_18` 为 `=`）。
 
 ### 3. `acts` 超短动作串：作用域一致 + 副作用完全可见
 

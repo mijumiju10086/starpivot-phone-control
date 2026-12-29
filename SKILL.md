@@ -105,6 +105,7 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 - PC 端设了 `HTTP_PROXY` 时，务必用 `urllib.request.build_opener(urllib.request.ProxyHandler({}))` 或 `curl --noproxy '*'`，否则手机 IP 被代理掉报 502。
 - 探测用 `/v1/ping` + 0.8s 并发短超时；连到但 recv 超时说明网关队列堵死，先停手，别密集重试。
 - `/v1/shell` 默认关闭，需用户在「中枢」页手动开启；`guardOn` 白名单开启时还需 `X-StarPivot-Caller`。
+- **容器与客户端实测（2026-12-29）**：DSH-Go 首次或重装后需在星枢「接入AI → 接入 DSH GO → 一键打开所需功能」开启 `listenAll:true` 并重启后台托管绑定 `0.0.0.0:18790`；Cube Agent 等客户端会对聊天框内连续 32 位 hex 令牌脱敏替换成占位符，且长期前台驻留可能触发系统冻结星枢后台（拉回前台约 28ms 恢复）。
 
 ## 3. 核心 API 速查
 
@@ -125,12 +126,12 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 | 端点 | 用法 |
 |---|---|
-| `/v1/ui/dump` | `mode:"text"` 轻量文本（默认）；`mode:"numbered"` 返 `seq`+`lines`（`3\|TextInput\|...\|#id`）；`mode:"json"` 全树，超 48000 字符返回 `413`（`ok:false, truncated:true`，**勿裸 `json.loads`**）。显式 `displayId:0` 读主屏 |
-| `/v1/ui/find` | `{"text":"..."}` 或 `{"id":"..."}`，只回命中节点（~113 B） |
+| `/v1/ui/dump` | `mode:"text"` 轻量文本（默认）；`mode:"numbered"` 返 `seq`+`lines`（`3\|TextInput\|...\|#id`）；`mode:"json"` 全树，超 48000 字符返回 `413`（`ok:false, truncated:true`，**勿裸 `json.loads`**）。虚拟屏活动时 `displayId:0` 返回 `409 mainScreenBusy:true`（防卡死队列） |
+| `/v1/ui/find` | `{"text":"..."}` 或 `{"id":"..."}`，只回命中节点（~113 B），回执统一带 `targetScope`/`displayId` |
 | `/v1/ui/act` | `acts` / `steps` / `flow` 三选一；返回 `changed`、`targetScope`、`lines`、`view`。批量失败即停，回 `done`、`error`、`stopped:true`，别重放整批 |
 | `/v1/ui/wait` | `{"anyText":["搜索","消息"],"timeout":12000}` 或等节点稳定，**绝不自写 `while dump` 轮询** |
 | `/v1/ui/dismiss` | 弹窗自愈（不点允许） |
-| `/v1/screen/capture` | `{"since":"last"}` 无变化只回 `unchanged:true`；`width` 缩放后坐标必须按 `REAL_W/SHOT_W` 换算 |
+| `/v1/screen/capture` | `{"since":"last"}` 无变化只回 `unchanged:true`；回执统一带 `targetScope`/`displayId`（`tap/swipe/text/key/act/capture` 显式传 `displayId:0` 会直达真实主屏，勿用于探测）；`width` 缩放后坐标必须按 `REAL_W/SHOT_W` 换算 |
 | `/v1/app/list` | `{"namesOnly":true,"filter":"settings"}` 轻量包名 + 60s 缓存 |
 
 ### `acts` 完整语法
@@ -168,8 +169,11 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 | `401` / `-32001` | 令牌缺失或不匹配；核对纯十六进制 token |
 | `400` 虚拟屏全局键 | `Home/Power/Sleep` 被拦截，改用 `open` 或 `app <包名>` |
 | `400` `acts 解析失败` | `acts`/`steps`/`flow` 混传或语法错 |
+| `400` `acts/steps 不能传给 /v1/screen/virtual` | 动作请调 `POST /v1/ui/act`（`/v1/screen/virtual` 只收 `action`） |
+| `400` `不支持 app 字段` | `open` 请改用 `bundle` 传完整应用包名 |
 | `403` `blocked-host` | `/v1/net/http` SSRF 防护；直连 `BASE` 别绕道 |
 | `404` 指定 displayId 不存在 | 去掉 `displayId` 重新 `open` |
+| `409` `mainScreenBusy:true` | 活动虚拟屏存在时 `dump displayId:0` 被拒，读虚拟屏省略 `displayId` 或先 `destroy` |
 | `409` `virtualScreenEmpty:true` | 虚拟屏内 App 被退出，重新 `open` |
 | `409` 锁屏/息屏 | 请用户解锁，不是缺 ACL |
 | `413` `truncated:true` | `mode=json` 超 48000 字符；改 `numbered`/`text`/`ui/find` |

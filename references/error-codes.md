@@ -60,6 +60,8 @@
 | `编号已失效：...（请先 /v1/ui/dump mode=numbered 重新取号）`（HTTP 500 或 400 取决于分支） | `tap N` 距上次取号超过 15 秒、中间做过其他动作、越界、或跨屏编号不匹配 | 重新调 `{"action":"open","bundle":...}`（自动刷新编号）或 `/v1/ui/dump {"mode":"numbered"}`（不传 `displayId` 默认读当前作用域虚拟屏）再点新编号 |
 | `displayId=0 是物理主屏；action=open 仅用于虚拟屏...` | 在 `star_screen_virtual` `open` 时传了 `displayId:0` | **省略 `displayId`**，让 `open` 自动分配虚拟屏 ID |
 | `mode 仅支持 auto_pip（自动小窗旁观）或 silent（后台静默）` | `mode` 拼成了别的词（如 `pip`、`background`） | 只填 `"auto_pip"` 或 `"silent"`（或不传，默认 `auto_pip`） |
+| `动作参数 acts/steps 不能传给 /v1/screen/virtual` | 把 `acts` 或 `steps` 误传给了 `/v1/screen/virtual` 且未传 `action` | 动作请调 `POST /v1/ui/act`；建屏/查状态/销毁才调 `/v1/screen/virtual` |
+| `缺少 bundle（不支持 app 字段，请改用 bundle 传完整应用包名）` | `open` 传了 `app:"calculator"` 而非 `bundle` | 改传 `bundle:"com.huawei.hmos.calculator"`；查包名调 `POST /v1/app/list` |
 | `虚拟屏禁止全局按键（Home/Power/Sleep ...）` | 在虚拟屏作用域（`displayId > 0`）尝试注入 `Home` / `Power` / `Sleep`（含 `1`/`3`/`18`/`2600`、前导零、`key home`、多键组合如 `"1 0"`/`"18 0"`/`"Power 0"`）；网关整批预扫描拦截并回传 `blockedKey`、`lastKeyCommand: ""`、`done: []` | 回首页改用 `star_screen_virtual {"action":"open","bundle":"包名"}` 或 `acts:"app 包名"`，严禁在虚拟屏注入全局键 |
 | `content 过大` | `/v1/file/write` 超 96KB | 分片写文件 |
 
