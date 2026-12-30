@@ -118,15 +118,20 @@ try:
         in_chat = any('#inputBar' in l for l in lines)
         if tab:
             r = numbered(f'tap {xy(tab[0])}; u 400')
+            lines = r.get('lines', [])
         elif in_chat or VS:
-            r = numbered('k back; u 400')
+            # 第一次 Back 常只收起键盘；重读后仍在聊天页再 Back 一次才回列表
+            r = numbered('k back; u 350')
+            lines = r.get('lines', [])
+            if not on_msg_list(lines) and any('#inputBar' in l for l in lines):
+                r = numbered('k back; u 400')
+                lines = r.get('lines', [])
         else:
             raise AssertionError('不在消息列表，且既无消息 tab 也不在聊天页，停止并汇报')
-        lines = r.get('lines', [])
         assert on_msg_list(lines), r
 
     # 3) 搜索群（只搜短词「原生鸿蒙开发」）
-    r = numbered('i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600')
+    r = numbered('i qui_search_bar_tip_view; u 250; clear; u 100; x 原生鸿蒙开发; u 600')
 
     # 4) 进群：候选回退（可能点到"最近搜索"/分类标题），最多试 2 个不同坐标
     inp, tried = [], set()
@@ -144,8 +149,11 @@ try:
     assert inp, r
 
     # 5) 入框并输入，动态取发送按钮（限 Button，避免匹配文本）
-    r = numbered(f'tap {xy(inp[0])}; u 200; x test; u 200')
-    send = [l for l in r.get('lines', []) if '|发送|' in l and '|Button|' in l]
+    r = numbered(f'tap {xy(inp[0])}; u 200; clear; u 100; x test; u 200')
+    iy = int(xy(inp[0]).split()[1])
+    send = [l for l in r.get('lines', [])
+            if '|发送|' in l and safe_xy(l)
+            and abs(int(xy(l).split()[1]) - iy) <= 250]  # 排除键盘区的换行/#SendButton
     assert send, r
 
     # 6) 发送并立即取最新 test 气泡，记录其 id 供撤回后核对
@@ -196,10 +204,10 @@ finally:
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
 - **BASE 不许写死 127.0.0.1**：容器内它是容器自身。模板已按 `172.17.11.1`（容器/热点）→ `127.0.0.1`（PC fport）→ `172.17.1.1`（Wi-Fi）0.8s 并发探测；`/v1/ping` 免令牌、**不计入业务调用数**。
 - **MAIN 路由安全（fail-closed）**：MAIN 不建屏不销毁，但必须先 `action:"status"` 一次；`status` 本身失败也要停止，不得当作"无虚拟屏"继续——只要存在活动虚拟屏，省略 `displayId` 的写操作就会被路由到虚拟屏而非主屏，此时停止并汇报，不得继续盲点。
-- **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
-- **发送按钮必须动态查 `|发送|` 且限 `Button`**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
+- **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`，且输入前先 `clear`，避免残留旧搜索词叠加。
+- **发送按钮必须动态查**：匹配 `|发送|`，且与输入框垂直距离 ≤250px；**不要点 `#SendButton`**（主屏实测它位于键盘区，会点到换行而非发送）。入框后先 `clear` 再 `x test`，避免草稿残留。**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
 - **撤回确认必须双条件**：出现「你撤回了一条消息」**且**目标 `#aio_text_sel_*` 气泡消失，防止历史撤回文本造成假阳性；若气泡疑似残留，先重读一次再判失败，避免刷新延迟造成假阴性。
-- **Back 精确规则**：禁止在消息列表页 `k back`（会退桌面）；仅当确认处于聊天页（存在 `#inputBar`）时，MAIN/VS 都可用 `k back` 回消息列表。QQ 启动常直接恢复上次聊天页，此分支是 MAIN 可达的关键。
+- **Back 精确规则**：禁止在消息列表页 `k back`（会退桌面）；仅当确认处于聊天页（存在 `#inputBar`）时，MAIN/VS 都可用 `k back` 回消息列表。**第一次 Back 常只收键盘**，必须重读后仍在聊天页再按第二次，禁止固定连按两次。
 - **销毁所有权**：仅当本次 `open` 成功、且 `status.screenId` 仍等于本次 `screenId` 时才 `destroy`；`open` 复用（`reused:true`）的屏默认也会随任务销毁，如需保留请在任务里另行声明。
 - **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 15 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
 
