@@ -39,25 +39,30 @@ def call(path, body=None, timeout=30):
 r = call('/v1/screen/virtual', {'action':'open','bundle':'com.tencent.mqq','mode':'silent'})
 assert r.get('ok'), r
 # 2) 搜群：只搜短词「原生鸿蒙开发」，不要搜全名，不要多轮换词
-r = call('/v1/ui/act', {'acts':'w 搜索; u 250; x 原生鸿蒙开发; u 600'})
+r = call('/v1/ui/act', {'acts':'i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600'})
 hits = [l for l in r.get('lines', []) if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l]
 assert hits, r
-# 3) 进群 + 发 test + 立刻查最新 test 长按，全流程不跨轮思考
-r = call('/v1/ui/act', {'acts': f'tap {hits[0].split("|")[3].replace(",", " ")}; u 700; i inputBar1; u 200; x test; u 200; w 发送; u 500', 'view':'numbered'})
+# 3) 进群 + 输入 test（发送按钮必须动态查，不要 w 发送——它常匹配到聊天消息）
+r = call('/v1/ui/act', {'acts': f'tap {hits[0].split("|")[3].replace(",", " ")}; u 700; i inputBar1; u 200; x test; u 200', 'view':'numbered'})
+send = [l for l in r.get('lines', []) if '|发送|' in l]
+assert send, r
+r = call('/v1/ui/act', {'acts': f'tap {send[0].split("|")[3].replace(",", " ")}; u 500', 'view':'numbered'})
 tests = [l for l in r.get('lines', []) if '|test|' in l]
 assert tests, r
 newest = max(tests, key=lambda s: int(s.split('|')[3].split(',')[1]))
 r = call('/v1/ui/act', {'acts': f'longtap {newest.split("|")[3].replace(",", " ")}; u 300', 'view':'numbered'})
-rec = [l for l in r.get('lines', []) if '撤回' in l]
+# 只认 #popover_item_text 的「撤回」，不要误命中聊天里的「你撤回了一条消息」文本
+rec = [l for l in r.get('lines', []) if '|撤回|' in l and '#popover_item_text' in l]
 assert rec, '无撤回（超时/禁言/弹窗左裁），停止并汇报，不要横滑菜单'
-call('/v1/ui/act', {'acts': f'tap {rec[0].split("|")[3].replace(",", " ")}; u 300'})
+r = call('/v1/ui/act', {'acts': f'tap {rec[0].split("|")[3].replace(",", " ")}; u 300'})
+print([l for l in r.get('lines', []) if '你撤回了一条消息' in l])
 # 4) 必须收尾销毁虚拟屏
 call('/v1/screen/virtual', {'action':'destroy'})
 ```
 
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
-- **搜群词只用一个**：`原生鸿蒙开发`。从结果里取第一条含 `原生鸿蒙开发` 的非输入框文本即可，不要换词、不要搜全名、不要反复 dump。
-- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。
+- **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中“搜索”消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。从结果里取第一条含 `原生鸿蒙开发` 的非输入框文本即可，不要换词、不要搜全名、不要反复 dump。
+- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **22.0s / 8 次调用 / 0 个 404 / 0 主屏触摸事件**；常见 500 坑：`w 发送` 匹配到聊天消息（应用 `|发送|` 按钮坐标）、`|撤回|` 匹配到历史「你撤回了一条消息」（只认 `#popover_item_text`）。
 
 ### 0.1 通用铁律
 
