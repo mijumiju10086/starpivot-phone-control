@@ -73,7 +73,7 @@
 
 返回示例（关键字段）：
 - `ok: true`
-- `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**作用域会自动锁定到它，后续操作无需再传 `displayId`**；显式传 `displayId: 0` 才会操作物理主屏）
+- `displayId: 1065`（这块虚拟屏的真实屏幕 ID，**作用域会自动锁定到它，后续操作无需再传 `displayId`**；虚拟屏活动期间，显式传 `displayId: 0` 的写操作一律硬拦返回 `409 mainScreenBusy:true`）
 - `reused: false`（`true` 表示复用了现有小窗）
 - `pipVisible: true/false`（严格核验当前进程 `boundScreenId === currentScreenId` **且** 系统窗口树里存在可见 `pip_window`，不再把残留的旧屏小窗误判为可见）
 - `stalePipDetected: true`（仅当检测到另一进程遗留的旧画中画小窗悬浮在屏幕上时返回，附 `pipWarning`；新版星枢主界面会在 `:worker` 建新屏/销毁时自动关掉旧小窗）
@@ -96,7 +96,7 @@
 - 多步确定操作直接串成一条：`"acts": "w 搜索; u 400; x 蓝牙耳机; k enter"`（无需再手动传 `displayId`）。
 - 只想要动作快、不需要每次读屏时加 `"verify": false` 或 `"view": "none"`。
 
-**方式 B：单步精确操作（不传 `displayId` 默认落当前锁定虚拟屏；显式 `displayId: 0` 才操作物理主屏）**
+**方式 B：单步精确操作（不传 `displayId` 默认落当前锁定虚拟屏；活动期间显式 `displayId: 0` 的写操作一律 `409` 硬拦）**
 
 | 操作 | HTTP 路径（MCP 工具名去掉 `/v1/` 换成 `star_`） | 请求体示例 |
 |---|---|---|
@@ -234,7 +234,7 @@ BASE = find_base()
 1. **千万别瞎猜 `displayId`（如 999）**：`displayId` 不是固定的 `1000`，每次建屏系统会分配递增 ID（如 `1060`、`1064`）。**只用 `open`/`create` 返回的 `screenId`/`displayId` 或 `status` 查到的值**。传了不存在的 ID 会立即返回 `404`（这不是让你换数字重试，而是让你**省略 `displayId`** 或先 `create`）。
 2. **不要在 `open` / `create` 里把 `displayId` 传 `0`**：`displayId=0` 是用户正在用的物理主屏！`open` 会拒绝（`400`）。虚拟屏接口里想让星枢自动分配就**省略 `displayId` 参数**。
 3. **刚 `create` 出来一片白是正常的**：鸿蒙虚拟屏**没有自带壁纸和桌面**，刚建出来底色是纯白。所以不要只调 `create` 就期望里面有界面——请直接调 **`open` 带上 `bundle`**，或建屏后马上调 `launch` 启动应用。
-4. **作用域锁定与显式 `displayId`**：`open`/`create`/`launch` 后作用域会自动锁到该虚拟屏，后续 `tap`/`swipe`/`key`/`text`/`ui/dump`/`ui/act`/`screen/capture` **不传 `displayId` 默认都落在这块虚拟屏**；只有操作物理主屏时才显式传 `"displayId": 0`（返回 `targetScope: "main"`）。编号表按屏幕隔离（`nodeTableDisplayId`），15 秒有效、动作后自动作废（每次 `acts` 会回传新 `lines`）。
+4. **作用域锁定与主屏硬隔离**：`open`/`create`/`launch` 后作用域会自动锁到该虚拟屏，后续 `tap`/`swipe`/`key`/`text`/`ui/dump`/`ui/act`/`screen/capture` **不传 `displayId` 默认都落在这块虚拟屏**；虚拟屏活动期间，显式传 `"displayId": 0` 的所有写操作及 `action:"scope","displayId":0` **一律返回 `409 mainScreenBusy:true` 硬拦**（要操作物理主屏请先 `destroy`；只读 `capture`/`ui/find` 仍可显式读主屏）。编号表按屏幕隔离（`nodeTableDisplayId`），60 秒有效、动作后自动作废（每次 `acts` 会回传新 `lines`）。
 5. **不要在 `open` 之后马上狂调 `ui/dump`**：`open` 已经在服务端轮询等目标 App 渲染出控件并直接返回了 `lines`。直接用它的 `lines` 或后续 `ui/act` 回执里的 `lines`，能省一半时间。空白虚拟屏上 `ui/dump` 约 `2.5s` 快速失败并提示先启动 App（物理主屏 `displayId: 0` 保留 `15s` 超时）。
 6. **截图不要用 `action:"frame"`**：无头 `ImageReceiver` 返回的是原始像素流而非压缩图，AI 看图请用 `/v1/screen/capture`（参数 `{"width":480}`）拿标准 JPEG base64。`ImageReceiver` 缓存帧对 `format` 的标注可能与实际字节格式不符，不要直接拿它喂视觉模型。
 7. **键码鸿蒙 ≠ Android，且虚拟屏禁用全局键**：Back 是 `2`（不是 4），Enter 是 `2054`，退格是 `2055`；**Home(`1`)/Power(`18`)/Sleep(`2600`) 及包含它们的任意组合键在虚拟屏上全部硬拦截返回 `400`**（`blockedKey`、`lastKeyCommand:""`、`done:[]`），回首页请用 `open` 或 `acts:"app 包名"`。
@@ -275,8 +275,8 @@ BASE = find_base()
   - `/v1/ui/dump`、`/v1/ui/find`、`/v1/ui/wait`、`/v1/ui/dismiss`
   - `/v1/screen/tap`、`/v1/screen/swipe`、`/v1/screen/key`、`/v1/screen/text`、`/v1/screen/capture`
   - `/v1/app/start`、`/v1/app/startwait`
-- **想操作物理主屏**：必须**显式传 `"displayId": 0`**（或在 `star_screen_virtual` 里传 `{"action":"scope","displayId":0}` 把作用域切回主屏）。
-  - **边界提醒（2026-12-29 真机实测）**：活动虚拟屏存在时，`POST /v1/ui/dump {"displayId":0}` 会返回 **409 `mainScreenBusy:true`**（防止主屏 dump 卡死串行队列）；但 `tap`/`swipe`/`text`/`key`/`act`/`capture` 若显式传 `displayId:0`，会**直接执行在真实物理主屏**（作为主动逃生口，切勿为了“探测主屏”随便传 `displayId:0`）。
+- **想操作物理主屏**：必须**先调用 `{"action":"destroy"}` 销毁虚拟屏**。
+  - **硬隔离保护（2026-12-30 真机实测）**：活动虚拟屏存在时，所有写操作（`tap`/`swipe`/`text`/`key`/`ui/act`/`ui/wait`/`ui/dismiss`/`ui/record`/`app/start`/`app/startwait`/`app/stop`）、`action:"scope","displayId":0` 以及 `POST /v1/ui/dump {"displayId":0}` 只要显式传 `displayId:0`，一律返回 **409 `mainScreenBusy:true`** 硬拦；只有只读端点 `screen/capture` 与 `ui/find` 仍允许显式传 `displayId:0` 探测主屏。
 - **观察接口作用域回执**：`1.2.7.38+` 起 `/v1/screen/capture` 与 `/v1/ui/find` 的成功回执同样统一返回 `targetScope` 与 `displayId`，方便 AI 核验截图/查找命中哪块屏。
 - **常见误传已快速拦截（HTTP 400）**：
   - 把 `acts`/`steps` 误传给 `/v1/screen/virtual`（无 `action`）→ 返回 400 并提示改调 `POST /v1/ui/act`（不再静默回 `200 status`）。

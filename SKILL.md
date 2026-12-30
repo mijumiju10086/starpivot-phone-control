@@ -21,7 +21,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 1. **不要预写长篇计划、不要复述规则**，每次思考控制在 3 行以内，直接发工具调用。
 2. **已知包名直接 `open`**：`POST /v1/screen/virtual {"action":"open","bundle":"<包名>"}`（默认 `auto_pip` 自动弹小窗，`pipVisible:true` 即小窗真实可见；要完全不打扰用户显式传 `"mode":"silent"`）。不要先查 `app/list`、不要先截图。
-3. **建屏后作用域自动锁定**：后续 `ui/act`、`tap`、`swipe`、`key`、`dump` 不传 `displayId` 均落在该虚拟屏；显式 `displayId:0` 才操作物理主屏。`open` 回执自带 `lines` 编号表，直接用，别反复 `dump`/截图。
+3. **建屏后作用域自动锁定**：后续 `ui/act`、`tap`、`swipe`、`key`、`dump` 不传 `displayId` 均落在该虚拟屏；**虚拟屏活动期间，显式传 `displayId:0` 的写操作及 `action:"scope","displayId":0` 一律硬拦截返回 `409 mainScreenBusy:true`**（只读 `capture`/`find` 仍可读主屏；要写主屏请先 `destroy`）。`open` 回执自带 `lines` 编号表，直接用，别反复 `dump`/截图。
 4. **一条 `acts` 串完确定动作**：例 `i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_12; i keyCode_3; i keyCode_18`（计算器 12+3=15）；减少模型往返（每次思考 3–8s，占总耗时 80%+）。
 5. **遇错只看 `hint` 改一次**：同一动作失败两次立刻换坐标或报告用户，**严禁连按返回键试错**。若 `409 virtualScreenEmpty:true` 说明虚拟屏里的 App 被退出了，重新 `open`；若 `409` 提示锁屏/息屏，请用户解锁后再试（不是缺 ACL）。
 6. **硬止损（防埋头空转）**：同一目标超过 **3 步未实质推进**，或连续失败 **2 次**，或 `/v1/ping` 超时，**立刻先用 1 句话向用户汇报当前卡点与已完成进度**，禁止在长对话里闷头烧 token。新任务建议开新对话，推理档用低/中档（长对话 >200K token + 高推理档会严重拖慢每步响应）。
@@ -87,10 +87,10 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 ### 虚拟屏作用域：为什么 AI 还会点到主屏
 
-- `open` 成功后作用域只是「软锁」：网关把 `displayId` 记在进程内存 + 应用级 `active-vs-scope.json`；**显式传 `displayId:0` 永远直达物理主屏**。
+- `open` 成功后作用域自动锁定：网关把 `displayId` 记在进程内存 + 应用级 `active-vs-scope.json`。**虚拟屏活动期间，所有写操作（`tap`/`swipe`/`key`/`text`/`ui/act`/`ui/wait`/`ui/dismiss`/`ui/record`/`app/start`/`app/startwait`/`app/stop`）及 `action:"scope","displayId":0` 只要显式传 `displayId:0`，一律返回 `409 mainScreenBusy:true` 硬拦截**；要操作物理主屏必须先 `destroy` 虚拟屏。
 - 判断锁没锁住看回执：`targetScope` 必须是 `virtual_auto_scope`（或显式时 `virtual_explicit`）；`status` 里看 `scopeLocked:true` 且 `scopeDisplayId > 0`。
 - 一旦回执 `targetScope:"main"` 就是作用域失效：**立即重新 `open`，禁止在主屏继续点**。新版网关在作用域屏瞬时不可见时会 150ms 重试，确认不了就回 `404 displayId 不存在或已被销毁`，绝不静默落主屏。
-- 常见踩坑：① 自己传了 `displayId:0`；② `destroy` 之后再操作（作用域已解锁）；③ 只调 `app/start` 没先 `open`（普通启动不建屏）；④ 网关从主界面进程切到 `:worker` 时旧版会丢作用域（新版靠 `active-vs-scope.json` + 存活校验续上）。
+- 常见踩坑：① `destroy` 之后再操作（作用域已解锁）；② 只调 `app/start` 没先 `open`（普通启动不建屏）；③ 误传 `displayId:0`（写操作现已硬拦 `409 mainScreenBusy:true`，勿重试）；④ 网关从主界面进程切到 `:worker` 时旧版会丢作用域（新版靠 `active-vs-scope.json` + 存活校验续上）。
 
 ## 2. 网关地址与鉴权
 
@@ -132,7 +132,7 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 | `/v1/ui/act` | `acts` / `steps` / `flow` 三选一；返回 `changed`、`targetScope`、`lines`、`view`。批量失败即停，回 `done`、`error`、`stopped:true`，别重放整批 |
 | `/v1/ui/wait` | `{"anyText":["搜索","消息"],"timeout":12000}` 或等节点稳定，**绝不自写 `while dump` 轮询** |
 | `/v1/ui/dismiss` | 弹窗自愈（不点允许） |
-| `/v1/screen/capture` | `{"since":"last"}` 无变化只回 `unchanged:true`；回执统一带 `targetScope`/`displayId`（`tap/swipe/text/key/act/capture` 显式传 `displayId:0` 会直达真实主屏，勿用于探测）；`width` 缩放后坐标必须按 `REAL_W/SHOT_W` 换算 |
+| `/v1/screen/capture` | `{"since":"last"}` 无变化只回 `unchanged:true`；回执统一带 `targetScope`/`displayId`（只读 `capture`/`ui/find` 显式传 `displayId:0` 仍可读主屏；写操作及 `ui/dump` 传 `displayId:0` 会被硬拦 `409 mainScreenBusy:true`）；`width` 缩放后坐标必须按 `REAL_W/SHOT_W` 换算 |
 | `/v1/app/list` | `{"namesOnly":true,"filter":"settings"}` 轻量包名 + 60s 缓存 |
 
 ### `acts` 完整语法
@@ -174,7 +174,7 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 | `400` `不支持 app 字段` | `open` 请改用 `bundle` 传完整应用包名 |
 | `403` `blocked-host` | `/v1/net/http` SSRF 防护；直连 `BASE` 别绕道 |
 | `404` 指定 displayId 不存在 | 去掉 `displayId` 重新 `open` |
-| `409` `mainScreenBusy:true` | 活动虚拟屏存在时 `dump displayId:0` 被拒，读虚拟屏省略 `displayId` 或先 `destroy` |
+| `409` `mainScreenBusy:true` | 活动虚拟屏存在时，`displayId:0` 的写操作、`action:"scope","displayId":0` 和 `dump displayId:0` 一律被硬拦；省略 `displayId` 或先 `destroy` 虚拟屏 |
 | `409` `virtualScreenEmpty:true` | 虚拟屏内 App 被退出，重新 `open` |
 | `409` 锁屏/息屏 | 请用户解锁，不是缺 ACL |
 | `413` `truncated:true` | `mode=json` 超 48000 字符；改 `numbered`/`text`/`ui/find` |
