@@ -19,6 +19,48 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 ## 0. 零上下文 AI 必读：防过度思考与提速铁律
 
+### 0.0 最高优先级：QQ 发消息+撤回 30 秒标准模板（**照抄，禁止自由发挥**）
+
+**第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
+
+```python
+import json, urllib.request, time
+TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
+OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def call(path, body=None, timeout=30):
+    req = urllib.request.Request('http://127.0.0.1:18790' + path,
+        data=json.dumps(body or {}).encode(), method='POST',
+        headers={'Content-Type':'application/json','Connection':'close','X-StarPivot-Token':TOKEN})
+    try:
+        with OP.open(req, timeout=timeout) as r: return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e: return json.loads(e.read().decode())
+
+# 1) 一步建屏+启动 QQ（默认自动匹配物理主屏宽高与 density，不要传 720x1280）
+r = call('/v1/screen/virtual', {'action':'open','bundle':'com.tencent.mqq','mode':'silent'})
+assert r.get('ok'), r
+# 2) 搜群：只搜短词「原生鸿蒙开发」，不要搜全名，不要多轮换词
+r = call('/v1/ui/act', {'acts':'w 搜索; u 250; x 原生鸿蒙开发; u 600'})
+hits = [l for l in r.get('lines', []) if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l]
+assert hits, r
+# 3) 进群 + 发 test + 立刻查最新 test 长按，全流程不跨轮思考
+r = call('/v1/ui/act', {'acts': f'tap {hits[0].split("|")[3].replace(",", " ")}; u 700; i inputBar1; u 200; x test; u 200; w 发送; u 500', 'view':'numbered'})
+tests = [l for l in r.get('lines', []) if '|test|' in l]
+assert tests, r
+newest = max(tests, key=lambda s: int(s.split('|')[3].split(',')[1]))
+r = call('/v1/ui/act', {'acts': f'longtap {newest.split("|")[3].replace(",", " ")}; u 300', 'view':'numbered'})
+rec = [l for l in r.get('lines', []) if '撤回' in l]
+assert rec, '无撤回（超时/禁言/弹窗左裁），停止并汇报，不要横滑菜单'
+call('/v1/ui/act', {'acts': f'tap {rec[0].split("|")[3].replace(",", " ")}; u 300'})
+# 4) 必须收尾销毁虚拟屏
+call('/v1/screen/virtual', {'action':'destroy'})
+```
+
+- **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
+- **搜群词只用一个**：`原生鸿蒙开发`。从结果里取第一条含 `原生鸿蒙开发` 的非输入框文本即可，不要换词、不要搜全名、不要反复 dump。
+- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。
+
+### 0.1 通用铁律
+
 1. **短思考、零独白**：每次思考/进度严格控制在 **≤ 2 行短句**；**不要预写长篇计划、不要写英文长段推理、不要复述规则**，直接发工具调用。
 2. **第 1 轮直达 `open` + 复用脚本**：常用包名：`QQ=com.tencent.mqq`、`设置=com.huawei.hmos.settings`、`计算器=com.huawei.hmos.calculator`、`微信=com.tencent.wechat`、`浏览器=com.huawei.hmos.browser`。**不要先查 `app/list`、不要先截图、不要每轮重写 `python3 -c "import sys,json,urllib..."`**，首次建一个复用脚本（如 `/tmp/sp.py`）连发多步。
 3. **坐标 1:1，严禁缩放或验证分辨率**：虚拟屏默认**自动匹配物理主屏宽高与 `density`**（旧版默认 `720×1280` 会导致按物理 DPI 排版的应用如 HarmonyOS QQ 右侧弹窗左裁，`撤回`/`复制` 落到 `x < 0`；若看到弹窗仅 4 项且最左图标被裁，改传物理屏 `width`/`height`/`density` 重建）。`open.lines` / `ui/dump` / `ui/find` 返回的坐标**已经是目标屏原生像素**，直接传给 `tap`/`longtap`/`swipe`，**严禁乘 `0.5625` 或再发请求「验证屏幕尺寸」**！只有 `screen/capture` 且指定了不同于虚拟屏宽度的 `width` 时，才按 `vs_w / shot_w` 换算。
