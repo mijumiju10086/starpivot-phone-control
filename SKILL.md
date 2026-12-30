@@ -19,12 +19,17 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 ## 0. 零上下文 AI 必读：防过度思考与提速铁律
 
-### 0.0 最高优先级：QQ 发消息+撤回 30 秒标准模板（**照抄，禁止自由发挥**）
+### 0.0 最高优先级：QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
+
+**模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不调用 `/v1/screen/virtual`、不建屏、不销毁**。
 
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
 ```python
 import json, re, urllib.request, urllib.error
+
+# ===== 仅当用户明确要求"虚拟屏/建屏隔离"时置 True；默认 False = 直接主屏 =====
+VS = False
 
 TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
 BASE  = 'http://127.0.0.1:18790'
@@ -50,15 +55,25 @@ def xy(line):
     raise ValueError('no coord in: ' + line)
 
 try:
-    # 1) 建屏 + 启动 QQ（默认匹配物理主屏宽高与 density）
-    r = call('/v1/screen/virtual',
-             {'action': 'open', 'bundle': 'com.tencent.mqq', 'mode': 'silent'})
+    # 1) 启动 QQ：VS 才建虚拟屏；默认直接主屏启动
+    if VS:
+        r = call('/v1/screen/virtual',
+                 {'action': 'open', 'bundle': 'com.tencent.mqq', 'mode': 'silent'})
+    else:
+        r = call('/v1/ui/act', {'acts': 'a com.tencent.mqq; u 1200', 'view': 'numbered'})
     assert r.get('ok'), r
     lines = r.get('lines', [])
 
-    # 2) 确保在消息列表：没有搜索框 id 就先回列表（只在虚拟屏内 Back）
+    # 2) 确保在消息列表（有搜索框）。优先点底部「消息」tab；
+    #    只有 VS 才允许 k back 兜底（主屏 Back 会把 QQ 退到桌面）
     if not any('qui_search_bar_tip_view' in l for l in lines):
-        r = call('/v1/ui/act', {'acts': 'k back; u 400', 'view': 'numbered'})
+        tab = [l for l in lines if '#tab_name' in l and '|消息|' in l]
+        if tab:
+            r = call('/v1/ui/act', {'acts': f'tap {xy(tab[0])}; u 400', 'view': 'numbered'})
+        elif VS:
+            r = call('/v1/ui/act', {'acts': 'k back; u 400', 'view': 'numbered'})
+        else:
+            raise AssertionError('主屏不在消息列表且未找到消息 tab，停止并汇报')
         lines = r.get('lines', [])
         assert any('qui_search_bar_tip_view' in l for l in lines), r
 
@@ -102,22 +117,24 @@ try:
     r = call('/v1/ui/act', {'acts': f'tap {xy(rec[0])}; u 300'})
     assert any('你撤回了一条消息' in l for l in r.get('lines', [])), r
 finally:
-    try:
-        d = call('/v1/screen/virtual', {'action': 'destroy'})
-        assert d.get('destroyed') is True, d
-    except Exception:
-        pass  # 清理失败不掩盖主异常，需人工复核 status
+    if VS:  # 仅虚拟屏模式需要收尾；主屏模式不销毁任何东西
+        try:
+            d = call('/v1/screen/virtual', {'action': 'destroy'})
+            assert d.get('destroyed') is True, d
+        except Exception:
+            pass  # 清理失败不掩盖主异常，需人工复核 status
 ```
 
-- **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
+- **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`，且**仅 VS 模式使用**。
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
 - **发送按钮必须动态查 `|发送|` 坐标**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
-- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（对应旧 7 步版；本修订版为 7–9 次调用，含回列表与重试兜底）。
+- **主屏 Back 禁令**：MAIN 模式不得用 `k back` 当列表兜底（会把 QQ 退到桌面），一律先点底部「消息」tab。
+- **标准耗时目标**：≤ 30s，HTTP 调用 ≤ 10 次，404 = 0；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版；本版含兜底为 6–9 次调用）。
 
 ### 0.1 通用铁律
 
 1. **短思考、零独白**：每次思考/进度严格控制在 **≤ 2 行短句**；**不要预写长篇计划、不要写英文长段推理、不要复述规则**，直接发工具调用。
-2. **第 1 轮直达 `open` + 复用脚本**：常用包名：`QQ=com.tencent.mqq`、`设置=com.huawei.hmos.settings`、`计算器=com.huawei.hmos.calculator`、`微信=com.tencent.wechat`、`浏览器=com.huawei.hmos.browser`。**不要先查 `app/list`、不要先截图、不要每轮重写 `python3 -c "import sys,json,urllib..."`**，首次建一个复用脚本（如 `/tmp/sp.py`）连发多步。
+2. **默认主屏，仅明确要求才 `open`**：用户没说虚拟屏就直接主屏操作（不建屏）；明确要求虚拟屏才第 1 轮直达 `open` + 复用脚本：常用包名：`QQ=com.tencent.mqq`、`设置=com.huawei.hmos.settings`、`计算器=com.huawei.hmos.calculator`、`微信=com.tencent.wechat`、`浏览器=com.huawei.hmos.browser`。**不要先查 `app/list`、不要先截图、不要每轮重写 `python3 -c "import sys,json,urllib..."`**，首次建一个复用脚本（如 `/tmp/sp.py`）连发多步。
 3. **坐标 1:1，严禁缩放或验证分辨率**：虚拟屏默认**自动匹配物理主屏宽高与 `density`**（旧版默认 `720×1280` 会导致按物理 DPI 排版的应用如 HarmonyOS QQ 右侧弹窗左裁，`撤回`/`复制` 落到 `x < 0`；若看到弹窗仅 4 项且最左图标被裁，改传物理屏 `width`/`height`/`density` 重建）。`open.lines` / `ui/dump` / `ui/find` 返回的坐标**已经是目标屏原生像素**，直接传给 `tap`/`longtap`/`swipe`，**严禁乘 `0.5625` 或再发请求「验证屏幕尺寸」**！只有 `screen/capture` 且指定了不同于虚拟屏宽度的 `width` 时，才按 `vs_w / shot_w` 换算。
 4. **动态列表必须「查→点/长按」同脚本连发（< 1s）**：群聊/消息流会随时刷出新消息顶走气泡；**严禁 `dump` 一次 → 思考几秒 → 再用旧坐标 `longtap`**（必点到别人消息）。发送 + 查找 + 长按撤回等**限时动作（QQ 撤回窗口 2 分钟）**必须写进同一段 Python 脚本紧接执行。
 5. **关小菜单禁用 `k back` + QQ 撤回真因**：长按菜单/浮层点错时点空白区或 `ui/dismiss`，**不要按 `k back`**（会把聊天页/预览页直接退回搜索页，浪费几十秒重进）。若 QQ 长按菜单只显示 4 项（`收藏`/`多选`/`引用`/`截图`）：① 若最左 `收藏` **被截断**，说明虚拟屏太窄（如 `720px`），应按物理主屏 `width`/`height`/`density` 重建（如 `1280×2832, density:3.5`，**不要横滑菜单**）；② 若 8 项完整仍无「撤回」，说明已超 2 分钟或被禁言（「`多选`」模式也**没有批量撤回**），立刻停止汇报。按 `lines` 编号点击用 **`t N`**（不是 `c N`）。
