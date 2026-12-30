@@ -17,14 +17,16 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > 技能仓库：`https://github.com/mijumiju10086/starpivot-phone-control`（`SKILL.md` + `references/`）。
 > 上游星枢源码：`https://github.com/XiotenStellar67/StarPivot`。
 
-## 0. 零上下文 AI 必读：5 条提速铁律
+## 0. 零上下文 AI 必读：防过度思考与提速铁律
 
-1. **不要预写长篇计划、不要复述规则**，每次思考控制在 3 行以内，直接发工具调用。
-2. **已知包名直接 `open`**：`POST /v1/screen/virtual {"action":"open","bundle":"<包名>"}`（默认 `auto_pip` 自动弹小窗，`pipVisible:true` 即小窗真实可见；要完全不打扰用户显式传 `"mode":"silent"`）。不要先查 `app/list`、不要先截图。
-3. **建屏后作用域自动锁定**：后续 `ui/act`、`tap`、`swipe`、`key`、`dump` 不传 `displayId` 均落在该虚拟屏；**虚拟屏活动期间，显式传 `displayId:0` 的写操作及 `action:"scope","displayId":0` 一律硬拦截返回 `409 mainScreenBusy:true`**（只读 `capture`/`find` 仍可读主屏；要写主屏请先 `destroy`）。`open` 回执自带 `lines` 编号表，直接用，别反复 `dump`/截图。
-4. **一条 `acts` 串完确定动作**：例 `i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_12; i keyCode_3; i keyCode_18`（计算器 12+3=15）；减少模型往返（每次思考 3–8s，占总耗时 80%+）。
-5. **遇错只看 `hint` 改一次**：同一动作失败两次立刻换坐标或报告用户，**严禁连按返回键试错**。若 `409 virtualScreenEmpty:true` 说明虚拟屏里的 App 被退出了，重新 `open`；若 `409` 提示锁屏/息屏，请用户解锁后再试（不是缺 ACL）。
-6. **硬止损（防埋头空转）**：同一目标超过 **3 步未实质推进**，或连续失败 **2 次**，或 `/v1/ping` 超时，**立刻先用 1 句话向用户汇报当前卡点与已完成进度**，禁止在长对话里闷头烧 token。新任务建议开新对话，推理档用低/中档（长对话 >200K token + 高推理档会严重拖慢每步响应）。
+1. **短思考、零独白**：每次思考/进度严格控制在 **≤ 2 行短句**；**不要预写长篇计划、不要写英文长段推理、不要复述规则**，直接发工具调用。
+2. **第 1 轮直达 `open` + 复用脚本**：常用包名：`QQ=com.tencent.mqq`、`设置=com.huawei.hmos.settings`、`计算器=com.huawei.hmos.calculator`、`微信=com.tencent.wechat`、`浏览器=com.huawei.hmos.browser`。**不要先查 `app/list`、不要先截图、不要每轮重写 `python3 -c "import sys,json,urllib..."`**，首次建一个复用脚本（如 `/tmp/sp.py`）连发多步。
+3. **坐标 1:1，严禁缩放或验证分辨率**：虚拟屏 `open.lines` / `ui/dump` / `ui/find` 返回的坐标**已经是目标屏原生像素（默认 `720×1280`）**，直接传给 `tap`/`longtap`/`swipe`，**严禁乘 `0.5625` 或再发请求「验证屏幕尺寸」**！只有 `screen/capture` 且指定了不同于虚拟屏宽度的 `width` 时，才按 `vs_w / shot_w` 换算。
+4. **动态列表必须「查→点/长按」同脚本连发（< 1s）**：群聊/消息流会随时刷出新消息顶走气泡；**严禁 `dump` 一次 → 思考几秒 → 再用旧坐标 `longtap`**（必点到别人消息）。发送 + 查找 + 长按撤回等**限时动作（QQ 撤回窗口 2 分钟）**必须写进同一段 Python 脚本紧接执行。
+5. **关小菜单禁用 `k back`**：长按菜单/浮层点错时点空白区或 `ui/dismiss`，**不要按 `k back`**（会把聊天页/预览页直接退回搜索页，浪费几十秒重进）。若 QQ 长按菜单只显示 4 项（`收藏`/`多选`/`引用`/`截图`、没有「撤回」），说明**不是自己刚发的 2 分钟内消息**——该菜单**不是横向滚动分页**，严禁横滑菜单试错，立刻停止并汇报。
+6. **建屏后作用域自动锁定**：后续 `ui/act`、`tap`、`swipe`、`key`、`dump` 不传 `displayId` 均落在该虚拟屏；**虚拟屏活动期间，显式传 `displayId:0` 写操作、`action:"scope","displayId":0`、`action:"launch","displayId":0` 及 `/v1/shell` 未带有效虚拟屏 ID 的 `uitest uiInput`/`aa start` 一律硬拦截返回 `409 mainScreenBusy:true`**。`supportsFocus` 默认 `true`（传 `false` 虽不抢主屏焦点，但全链路禁 `key`/`text`/`clear` 防 `Back` 穿透主屏）。
+7. **一条 `acts` 串完确定动作**：例 `i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_12; i keyCode_3; i keyCode_18`（计算器 12+3=15）；减少模型往返（每次思考 3–8s，占总耗时 80%+）。
+8. **硬止损（防死循环烧 token）**：同一目标 **> 3 步未实质推进**、连续失败 **2 次**、限时操作已超窗（如发消息已 > 2 分钟菜单无「撤回」），或 `/v1/ping` 超时，**立刻停止并 1 句话汇报卡点与进度**；不要在长对话里反复怀疑坐标或死循环重试。新任务建议开新对话、推理档用低/中档。
 
 ## 1. 30 秒上手（完整可照抄脚本）
 
