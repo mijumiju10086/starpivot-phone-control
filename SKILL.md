@@ -21,7 +21,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 ### 0.0 最高优先级：QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
 
-**模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不调用 `/v1/screen/virtual`、不建屏、不销毁**。
+**模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不建屏、不销毁**（仅允许一次 `action:"status"` 做路由安全检查）。
 
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
@@ -71,17 +71,35 @@ def xy(line):
             return seg.replace(',', ' ')
     raise ValueError('no coord in: ' + line)
 
+def safe_xy(line):
+    try:
+        return xy(line)
+    except ValueError:
+        return ''
+
 def on_msg_list(lines):
     return any('qui_search_bar_tip_view' in l for l in lines)
 
+created_sid = None   # 只有本次真正 open 成功才允许销毁，防止误删他人虚拟屏
+
 try:
+    # 0) MAIN 路由安全：活动虚拟屏存在时，省略 displayId 会被自动路由到虚拟屏！
+    if not VS:
+        st = call('/v1/screen/virtual', {'action': 'status'})
+        if st.get('active') and st.get('screenId', -1) > 0:
+            raise AssertionError(
+                '检测到活动虚拟屏 #%s，主屏请求会被路由到该虚拟屏；请先人工确认是否销毁，或改用 VS 模式'
+                % st.get('screenId'))
+
     # 1) 启动 QQ：VS 才建虚拟屏；默认直接主屏启动
     if VS:
         r = call('/v1/screen/virtual',
                  {'action': 'open', 'bundle': 'com.tencent.mqq', 'mode': 'silent'})
+        assert r.get('ok'), r
+        created_sid = r.get('screenId')
     else:
         r = numbered('a com.tencent.mqq; u 1200')
-    assert r.get('ok'), r
+        assert r.get('ok'), r
     lines = r.get('lines', [])
 
     # 1b) 布局未就绪导致 lines 为空时，重读一次再判断，避免误判"不在消息列表"
@@ -109,7 +127,7 @@ try:
     for _ in range(2):
         hits = [l for l in r.get('lines', [])
                 if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l
-                and xy(l) not in tried]
+                and safe_xy(l) and safe_xy(l) not in tried]
         if not hits:
             break
         tried.add(xy(hits[0]))
@@ -124,12 +142,13 @@ try:
     send = [l for l in r.get('lines', []) if '|发送|' in l and '|Button|' in l]
     assert send, r
 
-    # 6) 发送并立即取最新 test 气泡
+    # 6) 发送并立即取最新 test 气泡，记录其 id 供撤回后核对
     r = numbered(f'tap {xy(send[0])}; u 500')
     tests = [l for l in r.get('lines', [])
              if '|test|' in l and '#aio_text_sel_' in l]
     assert tests, r
     newest = max(tests, key=lambda s: int(xy(s).split()[1]))
+    target_id = newest.split('#')[-1]
 
     # 7) 长按 + 撤回；失败则重新定位最新气泡后再试一次（禁止横滑菜单）
     rec = []
@@ -140,29 +159,40 @@ try:
         if rec:
             break
         nodes = [n for n in (call('/v1/ui/find', {'text': 'test'}).get('nodes') or [])
-                 if str(n.get('id', '')).startswith('aio_text_sel_')]
+                 if str(n.get('id', '')).lstrip('#').startswith('aio_text_sel_')]
         if not nodes:
             break
-        n = max(nodes, key=lambda n: n['y'])
+        n = max(nodes, key=lambda n: n.get('y', 0))
         newest = f"0|Text|test|{n['x']},{n['y']}"
+        target_id = str(n.get('id', '')).lstrip('#')
     assert rec, '无撤回（超时/禁言/弹窗左裁），停止并汇报'
     r = numbered(f'tap {xy(rec[0])}; u 300')
-    assert any('你撤回了一条消息' in l for l in r.get('lines', [])), r
+
+    # 8) 双重确认：出现撤回提示 + 目标气泡确实消失（防止命中历史撤回文本造成假阳性）
+    after = r.get('lines', [])
+    assert any('你撤回了一条消息' in l for l in after), r
+    assert not any(target_id in l for l in after), '目标气泡仍在，撤回未生效'
 finally:
-    if VS:  # 仅虚拟屏模式需要收尾；主屏模式不销毁任何东西
+    # 仅当本次 open 成功、且当前活动屏仍是本次 screenId 时才销毁
+    if VS and created_sid is not None:
         try:
-            d = call('/v1/screen/virtual', {'action': 'destroy'})
-            assert d.get('destroyed') is True, d
+            cur = call('/v1/screen/virtual', {'action': 'status'})
+            if cur.get('screenId') == created_sid:
+                d = call('/v1/screen/virtual', {'action': 'destroy'})
+                assert d.get('destroyed') is True, d
         except Exception:
             pass  # 清理失败不掩盖主异常，需人工复核 status
 ```
 
-- **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`，且**仅 VS 模式使用**。
+- **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
 - **BASE 不许写死 127.0.0.1**：容器内它是容器自身。模板已按 `172.17.11.1`（容器/热点）→ `127.0.0.1`（PC fport）→ `172.17.1.1`（Wi-Fi）0.8s 并发探测；`/v1/ping` 免令牌、**不计入业务调用数**。
+- **MAIN 路由安全**：MAIN 不建屏不销毁，但必须先 `action:"status"` 一次——只要存在活动虚拟屏，省略 `displayId` 的写操作就会被路由到虚拟屏而非主屏，此时停止并汇报，不得继续盲点。
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
 - **发送按钮必须动态查 `|发送|` 且限 `Button`**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
+- **撤回确认必须双条件**：出现「你撤回了一条消息」**且**目标 `#aio_text_sel_*` 气泡消失，防止历史撤回文本造成假阳性。
 - **主屏 Back 禁令**：MAIN 模式不得用 `k back` 当列表兜底（会把 QQ 退到桌面），一律先点底部「消息」tab。
-- **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 13 次；正常路径 6–9 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
+- **销毁所有权**：仅当本次 `open` 成功、且 `status.screenId` 仍等于本次 `screenId` 时才 `destroy`；`open` 复用（`reused:true`）的屏默认也会随任务销毁，如需保留请在任务里另行声明。
+- **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 14 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
 
 ### 0.1 通用铁律
 
