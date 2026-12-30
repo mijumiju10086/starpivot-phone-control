@@ -62,7 +62,7 @@ call('/v1/screen/virtual', {'action':'destroy'})
 
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中“搜索”消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。从结果里取第一条含 `原生鸿蒙开发` 的非输入框文本即可，不要换词、不要搜全名、不要反复 dump。
-- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **22.0s / 8 次调用 / 0 个 404 / 0 主屏触摸事件**；常见 500 坑：`w 发送` 匹配到聊天消息（应用 `|发送|` 按钮坐标）、`|撤回|` 匹配到历史「你撤回了一条消息」（只认 `#popover_item_text`）。
+- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**；常见 500 坑：`w 发送` 匹配到聊天消息（应用 `|发送|` 按钮坐标）、`|撤回|` 匹配到历史「你撤回了一条消息」（只认 `#popover_item_text`）。
 
 ### 0.1 通用铁律
 
