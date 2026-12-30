@@ -24,45 +24,95 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
 ```python
-import json, urllib.request, time
-TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
-OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-def call(path, body=None, timeout=30):
-    req = urllib.request.Request('http://127.0.0.1:18790' + path,
-        data=json.dumps(body or {}).encode(), method='POST',
-        headers={'Content-Type':'application/json','Connection':'close','X-StarPivot-Token':TOKEN})
-    try:
-        with OP.open(req, timeout=timeout) as r: return json.loads(r.read().decode())
-    except urllib.error.HTTPError as e: return json.loads(e.read().decode())
+import json, re, urllib.request, urllib.error
 
-# 1) 一步建屏+启动 QQ（默认自动匹配物理主屏宽高与 density，不要传 720x1280）
-r = call('/v1/screen/virtual', {'action':'open','bundle':'com.tencent.mqq','mode':'silent'})
-assert r.get('ok'), r
-# 2) 搜群：只搜短词「原生鸿蒙开发」，不要搜全名，不要多轮换词
-r = call('/v1/ui/act', {'acts':'i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600'})
-hits = [l for l in r.get('lines', []) if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l]
-assert hits, r
-# 3) 进群 + 输入 test（发送按钮必须动态查，不要 w 发送——它常匹配到聊天消息）
-r = call('/v1/ui/act', {'acts': f'tap {hits[0].split("|")[3].replace(",", " ")}; u 700; i inputBar1; u 200; x test; u 200', 'view':'numbered'})
-send = [l for l in r.get('lines', []) if '|发送|' in l]
-assert send, r
-r = call('/v1/ui/act', {'acts': f'tap {send[0].split("|")[3].replace(",", " ")}; u 500', 'view':'numbered'})
-tests = [l for l in r.get('lines', []) if '|test|' in l]
-assert tests, r
-newest = max(tests, key=lambda s: int(s.split('|')[3].split(',')[1]))
-r = call('/v1/ui/act', {'acts': f'longtap {newest.split("|")[3].replace(",", " ")}; u 300', 'view':'numbered'})
-# 只认 #popover_item_text 的「撤回」，不要误命中聊天里的「你撤回了一条消息」文本
-rec = [l for l in r.get('lines', []) if '|撤回|' in l and '#popover_item_text' in l]
-assert rec, '无撤回（超时/禁言/弹窗左裁），停止并汇报，不要横滑菜单'
-r = call('/v1/ui/act', {'acts': f'tap {rec[0].split("|")[3].replace(",", " ")}; u 300'})
-print([l for l in r.get('lines', []) if '你撤回了一条消息' in l])
-# 4) 必须收尾销毁虚拟屏
-call('/v1/screen/virtual', {'action':'destroy'})
+TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
+BASE  = 'http://127.0.0.1:18790'
+OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def call(path, body=None, timeout=30):
+    req = urllib.request.Request(BASE + path,
+        data=json.dumps(body or {}).encode(), method='POST',
+        headers={'Content-Type': 'application/json',
+                 'Connection': 'close', 'X-StarPivot-Token': TOKEN})
+    try:
+        with OP.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read().decode())
+    # URLError/TimeoutError 不捕获，交由 finally 清理现场
+
+def xy(line):
+    # 坐标段是唯一形如 "数字,数字" 的字段，避免文本含 '|' 时移位
+    for seg in line.split('|'):
+        if re.fullmatch(r'\d+,\d+', seg):
+            return seg.replace(',', ' ')
+    raise ValueError('no coord in: ' + line)
+
+try:
+    # 1) 建屏 + 启动 QQ（默认匹配物理主屏宽高与 density）
+    r = call('/v1/screen/virtual',
+             {'action': 'open', 'bundle': 'com.tencent.mqq', 'mode': 'silent'})
+    assert r.get('ok'), r
+    lines = r.get('lines', [])
+
+    # 2) 确保在消息列表：没有搜索框 id 就先回列表（只在虚拟屏内 Back）
+    if not any('qui_search_bar_tip_view' in l for l in lines):
+        r = call('/v1/ui/act', {'acts': 'k back; u 400', 'view': 'numbered'})
+        lines = r.get('lines', [])
+        assert any('qui_search_bar_tip_view' in l for l in lines), r
+
+    # 3) 搜索群（只搜短词「原生鸿蒙开发」）
+    r = call('/v1/ui/act',
+             {'acts': 'i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600',
+              'view': 'numbered'})
+    hit = [l for l in r.get('lines', [])
+           if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l]
+    assert hit, r
+
+    # 4) 进群，动态取输入框（#inputBar 前缀，兼容 inputBar1/inputBar10）
+    r = call('/v1/ui/act',
+             {'acts': f'tap {xy(hit[0])}; u 700', 'view': 'numbered'})
+    inp = [l for l in r.get('lines', []) if '#inputBar' in l]
+    assert inp, r
+
+    # 5) 入框并输入，动态取发送按钮
+    r = call('/v1/ui/act',
+             {'acts': f'tap {xy(inp[0])}; u 200; x test; u 200', 'view': 'numbered'})
+    send = [l for l in r.get('lines', []) if '|发送|' in l]
+    assert send, r
+
+    # 6) 发送并立即取最新 test 气泡
+    r = call('/v1/ui/act',
+             {'acts': f'tap {xy(send[0])}; u 500', 'view': 'numbered'})
+    tests = [l for l in r.get('lines', [])
+             if '|test|' in l and '#aio_text_sel_' in l]
+    assert tests, r
+    newest = max(tests, key=lambda s: int(xy(s).split()[1]))
+
+    # 7) 长按 + 撤回；无撤回则原地重试一次，仍无则停止（禁止横滑菜单）
+    for attempt in (1, 2):
+        r = call('/v1/ui/act',
+                 {'acts': f'longtap {xy(newest)}; u 300', 'view': 'numbered'})
+        rec = [l for l in r.get('lines', [])
+               if '|撤回|' in l and '#popover_item_text' in l]
+        if rec:
+            break
+        assert attempt == 1, '无撤回（超时/禁言/弹窗左裁），停止并汇报'
+    r = call('/v1/ui/act', {'acts': f'tap {xy(rec[0])}; u 300'})
+    assert any('你撤回了一条消息' in l for l in r.get('lines', [])), r
+finally:
+    try:
+        d = call('/v1/screen/virtual', {'action': 'destroy'})
+        assert d.get('destroyed') is True, d
+    except Exception:
+        pass  # 清理失败不掩盖主异常，需人工复核 status
 ```
 
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
-- **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中“搜索”消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。从结果里取第一条含 `原生鸿蒙开发` 的非输入框文本即可，不要换词、不要搜全名、不要反复 dump。
-- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**；常见 500 坑：`w 发送` 匹配到聊天消息（应用 `|发送|` 按钮坐标）、`|撤回|` 匹配到历史「你撤回了一条消息」（只认 `#popover_item_text`）。
+- **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
+- **发送按钮必须动态查 `|发送|` 坐标**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
+- **标准耗时目标**：建屏到撤回完成 ≤ 30s，HTTP 调用 ≤ 10 次，404 = 0，自动 `destroy`，主屏 `lastInputTime` 不变。PC 端基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（对应旧 7 步版；本修订版为 7–9 次调用，含回列表与重试兜底）。
 
 ### 0.1 通用铁律
 
