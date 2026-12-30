@@ -26,14 +26,28 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
 ```python
-import json, re, urllib.request, urllib.error
+import json, re, urllib.request, urllib.error, concurrent.futures
 
 # ===== 仅当用户明确要求"虚拟屏/建屏隔离"时置 True；默认 False = 直接主屏 =====
 VS = False
 
 TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
-BASE  = 'http://127.0.0.1:18790'
+PORT  = 18790
 OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def _ping(host):
+    try:
+        req = urllib.request.Request(f'http://{host}:{PORT}/v1/ping', data=b'{}', method='POST',
+            headers={'Content-Type': 'application/json', 'Connection': 'close'})
+        with OP.open(req, timeout=0.8) as r:
+            return host if json.loads(r.read().decode()).get('ok') else None
+    except Exception:
+        return None
+
+# 关键：容器内 127.0.0.1 是容器自己！按 容器/热点 -> PC fport -> Wi-Fi 顺序并发探测
+with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+    alive = [h for h in ex.map(_ping, ['172.17.11.1', '127.0.0.1', '172.17.1.1']) if h]
+BASE = f'http://{alive[0] if alive else "172.17.11.1"}:{PORT}'
 
 def call(path, body=None, timeout=30):
     req = urllib.request.Request(BASE + path,
@@ -47,6 +61,9 @@ def call(path, body=None, timeout=30):
         return json.loads(e.read().decode())
     # URLError/TimeoutError 不捕获，交由 finally 清理现场
 
+def numbered(acts):
+    return call('/v1/ui/act', {'acts': acts, 'view': 'numbered'})
+
 def xy(line):
     # 坐标段是唯一形如 "数字,数字" 的字段，避免文本含 '|' 时移位
     for seg in line.split('|'):
@@ -54,67 +71,82 @@ def xy(line):
             return seg.replace(',', ' ')
     raise ValueError('no coord in: ' + line)
 
+def on_msg_list(lines):
+    return any('qui_search_bar_tip_view' in l for l in lines)
+
 try:
     # 1) 启动 QQ：VS 才建虚拟屏；默认直接主屏启动
     if VS:
         r = call('/v1/screen/virtual',
                  {'action': 'open', 'bundle': 'com.tencent.mqq', 'mode': 'silent'})
     else:
-        r = call('/v1/ui/act', {'acts': 'a com.tencent.mqq; u 1200', 'view': 'numbered'})
+        r = numbered('a com.tencent.mqq; u 1200')
     assert r.get('ok'), r
     lines = r.get('lines', [])
 
-    # 2) 确保在消息列表（有搜索框）。优先点底部「消息」tab；
+    # 1b) 布局未就绪导致 lines 为空时，重读一次再判断，避免误判"不在消息列表"
+    if not lines:
+        lines = call('/v1/ui/dump', {'mode': 'numbered'}).get('lines', [])
+
+    # 2) 确保在消息列表。优先点底部「消息」tab；
     #    只有 VS 才允许 k back 兜底（主屏 Back 会把 QQ 退到桌面）
-    if not any('qui_search_bar_tip_view' in l for l in lines):
+    if not on_msg_list(lines):
         tab = [l for l in lines if '#tab_name' in l and '|消息|' in l]
         if tab:
-            r = call('/v1/ui/act', {'acts': f'tap {xy(tab[0])}; u 400', 'view': 'numbered'})
+            r = numbered(f'tap {xy(tab[0])}; u 400')
         elif VS:
-            r = call('/v1/ui/act', {'acts': 'k back; u 400', 'view': 'numbered'})
+            r = numbered('k back; u 400')
         else:
             raise AssertionError('主屏不在消息列表且未找到消息 tab，停止并汇报')
         lines = r.get('lines', [])
-        assert any('qui_search_bar_tip_view' in l for l in lines), r
+        assert on_msg_list(lines), r
 
     # 3) 搜索群（只搜短词「原生鸿蒙开发」）
-    r = call('/v1/ui/act',
-             {'acts': 'i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600',
-              'view': 'numbered'})
-    hit = [l for l in r.get('lines', [])
-           if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l]
-    assert hit, r
+    r = numbered('i qui_search_bar_tip_view; u 250; x 原生鸿蒙开发; u 600')
 
-    # 4) 进群，动态取输入框（#inputBar 前缀，兼容 inputBar1/inputBar10）
-    r = call('/v1/ui/act',
-             {'acts': f'tap {xy(hit[0])}; u 700', 'view': 'numbered'})
-    inp = [l for l in r.get('lines', []) if '#inputBar' in l]
+    # 4) 进群：候选回退（可能点到"最近搜索"/分类标题），最多试 2 个不同坐标
+    inp, tried = [], set()
+    for _ in range(2):
+        hits = [l for l in r.get('lines', [])
+                if '原生鸿蒙开发' in l and 'TextInput' not in l and '相关' not in l
+                and xy(l) not in tried]
+        if not hits:
+            break
+        tried.add(xy(hits[0]))
+        r = numbered(f'tap {xy(hits[0])}; u 700')
+        inp = [l for l in r.get('lines', []) if '#inputBar' in l]
+        if inp:
+            break
     assert inp, r
 
-    # 5) 入框并输入，动态取发送按钮
-    r = call('/v1/ui/act',
-             {'acts': f'tap {xy(inp[0])}; u 200; x test; u 200', 'view': 'numbered'})
-    send = [l for l in r.get('lines', []) if '|发送|' in l]
+    # 5) 入框并输入，动态取发送按钮（限 Button，避免匹配文本）
+    r = numbered(f'tap {xy(inp[0])}; u 200; x test; u 200')
+    send = [l for l in r.get('lines', []) if '|发送|' in l and '|Button|' in l]
     assert send, r
 
     # 6) 发送并立即取最新 test 气泡
-    r = call('/v1/ui/act',
-             {'acts': f'tap {xy(send[0])}; u 500', 'view': 'numbered'})
+    r = numbered(f'tap {xy(send[0])}; u 500')
     tests = [l for l in r.get('lines', [])
              if '|test|' in l and '#aio_text_sel_' in l]
     assert tests, r
     newest = max(tests, key=lambda s: int(xy(s).split()[1]))
 
-    # 7) 长按 + 撤回；无撤回则原地重试一次，仍无则停止（禁止横滑菜单）
+    # 7) 长按 + 撤回；失败则重新定位最新气泡后再试一次（禁止横滑菜单）
+    rec = []
     for attempt in (1, 2):
-        r = call('/v1/ui/act',
-                 {'acts': f'longtap {xy(newest)}; u 300', 'view': 'numbered'})
+        r = numbered(f'longtap {xy(newest)}; u 300')
         rec = [l for l in r.get('lines', [])
                if '|撤回|' in l and '#popover_item_text' in l]
         if rec:
             break
-        assert attempt == 1, '无撤回（超时/禁言/弹窗左裁），停止并汇报'
-    r = call('/v1/ui/act', {'acts': f'tap {xy(rec[0])}; u 300'})
+        nodes = [n for n in (call('/v1/ui/find', {'text': 'test'}).get('nodes') or [])
+                 if str(n.get('id', '')).startswith('aio_text_sel_')]
+        if not nodes:
+            break
+        n = max(nodes, key=lambda n: n['y'])
+        newest = f"0|Text|test|{n['x']},{n['y']}"
+    assert rec, '无撤回（超时/禁言/弹窗左裁），停止并汇报'
+    r = numbered(f'tap {xy(rec[0])}; u 300')
     assert any('你撤回了一条消息' in l for l in r.get('lines', [])), r
 finally:
     if VS:  # 仅虚拟屏模式需要收尾；主屏模式不销毁任何东西
@@ -126,10 +158,11 @@ finally:
 ```
 
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`，且**仅 VS 模式使用**。
+- **BASE 不许写死 127.0.0.1**：容器内它是容器自身。模板已按 `172.17.11.1`（容器/热点）→ `127.0.0.1`（PC fport）→ `172.17.1.1`（Wi-Fi）0.8s 并发探测；`/v1/ping` 免令牌、**不计入业务调用数**。
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
-- **发送按钮必须动态查 `|发送|` 坐标**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
+- **发送按钮必须动态查 `|发送|` 且限 `Button`**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
 - **主屏 Back 禁令**：MAIN 模式不得用 `k back` 当列表兜底（会把 QQ 退到桌面），一律先点底部「消息」tab。
-- **标准耗时目标**：≤ 30s，HTTP 调用 ≤ 10 次，404 = 0；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版；本版含兜底为 6–9 次调用）。
+- **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 13 次；正常路径 6–9 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
 
 ### 0.1 通用铁律
 
