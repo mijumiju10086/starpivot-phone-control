@@ -21,7 +21,7 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 
 ### 0.0 最高优先级：QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
 
-**模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不建屏、不销毁**（仅允许一次 `action:"status"` 做路由安全检查）。
+**模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不建屏、不销毁**（仅允许一次 `action:"status"` 做路由安全检查，`status` 失败同样停止）。
 
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
@@ -111,15 +111,17 @@ try:
         lines = call('/v1/ui/dump', {'mode': 'numbered'}).get('lines', [])
 
     # 2) 确保在消息列表。优先点底部「消息」tab；
-    #    只有 VS 才允许 k back 兜底（主屏 Back 会把 QQ 退到桌面）
+    #    若当前在聊天页（存在 #inputBar），Back 是回消息列表，MAIN/VS 都允许；
+    #    只有在消息列表页 Back 才会退桌面，那种情况本分支不会进入
     if not on_msg_list(lines):
         tab = [l for l in lines if '#tab_name' in l and '|消息|' in l]
+        in_chat = any('#inputBar' in l for l in lines)
         if tab:
             r = numbered(f'tap {xy(tab[0])}; u 400')
-        elif VS:
+        elif in_chat or VS:
             r = numbered('k back; u 400')
         else:
-            raise AssertionError('主屏不在消息列表且未找到消息 tab，停止并汇报')
+            raise AssertionError('不在消息列表，且既无消息 tab 也不在聊天页，停止并汇报')
         lines = r.get('lines', [])
         assert on_msg_list(lines), r
 
@@ -197,7 +199,7 @@ finally:
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`。
 - **发送按钮必须动态查 `|发送|` 且限 `Button`**（`w 发送` 会匹配到聊天消息）；**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
 - **撤回确认必须双条件**：出现「你撤回了一条消息」**且**目标 `#aio_text_sel_*` 气泡消失，防止历史撤回文本造成假阳性；若气泡疑似残留，先重读一次再判失败，避免刷新延迟造成假阴性。
-- **主屏 Back 禁令**：MAIN 模式不得用 `k back` 当列表兜底（会把 QQ 退到桌面），一律先点底部「消息」tab。
+- **Back 精确规则**：禁止在消息列表页 `k back`（会退桌面）；仅当确认处于聊天页（存在 `#inputBar`）时，MAIN/VS 都可用 `k back` 回消息列表。QQ 启动常直接恢复上次聊天页，此分支是 MAIN 可达的关键。
 - **销毁所有权**：仅当本次 `open` 成功、且 `status.screenId` 仍等于本次 `screenId` 时才 `destroy`；`open` 复用（`reused:true`）的屏默认也会随任务销毁，如需保留请在任务里另行声明。
 - **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 15 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
 
