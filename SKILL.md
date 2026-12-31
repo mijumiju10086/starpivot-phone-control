@@ -21,7 +21,7 @@ whenToUse: 凡用户用日常话要求操作手机或查手机信息——如「
 
 ### 0.0 通用 10 秒速查卡（**先看这 6 条，不要盲探！**）
 
-1. **地址并发探测（0.8s）**：容器/热点 `172.17.11.1:18790` → PC fport `127.0.0.1:18790` → Wi-Fi `172.17.1.1:18790`（`POST /v1/ping` 免令牌）。**容器内 `127.0.0.1` 是容器自己，不是手机！**
+1. **地址并发探测（0.8s）+ 不可达硬止损**：容器/热点 `172.17.11.1:18790` → 容器网卡 `172.17.0.1:18790` → PC fport `127.0.0.1:18790` → Wi-Fi `172.17.1.1:18790`（`POST /v1/ping` 免令牌）。**容器内 `127.0.0.1` 是容器自己，不是手机！** **若全部超时/不可达，说明星枢进程被系统冻结或未开启后台托管：严禁 fallback 到容器 `apps`/`screen` 或翻 `/proc/net/route` / `fib_trie`，直接 1 句话停下请用户点开一下星枢唤醒（或检查「后台托管」）。**
 2. **令牌防死循环铁律**：优先读 `~/.cache/starpivot/token.txt`（或本次对话用户提供的 32 位纯 hex 令牌）。若返回 **`401`**：**严禁 `find /`、严禁翻 `.dsh/storages` / `.mnemon` / 环境变量猜令牌！**（容器内永远读不到鸿蒙 `/data/app/.../api-config.json`！）直接 1 句话停下请用户在星枢点「复制令牌」发给你；一旦验证新令牌返回 `200`，**立刻覆盖写回 `~/.cache/starpivot/token.txt`**，避免下个对话重复踩坑。
 3. **唯一虚拟屏入口**：**所有虚拟屏操作只走 `POST /v1/screen/virtual` + `body.action`**（`open` / `create` / `status` / `list` / `destroy`）。**严禁探测 `/v1/vs/*` 或 `/v1/screen/virtual/*`**（实测全 404）。
 4. **模式判定（默认主屏！）**：用户提到「虚拟屏 / 建屏 / 小屏 / 隔离 / 在后台偷偷 / 别打扰我刷手机」→ **VS 模式**（第 1 步直达 `POST /v1/screen/virtual {"action":"open","bundle":"...","mode":"silent"}`，结束必 `action:"destroy"` + `status` 复核）；**否则一律 MAIN 模式**（先 1 次 `action:"status"` 确认无活动虚拟屏且 `ok:true`，再用 `POST /v1/ui/act {"acts":"a <包名>; u 800"}` 主屏启动，**不建屏、不销毁**）。
@@ -56,11 +56,11 @@ def _ping(host):
     except Exception:
         return None
 
-# 关键：容器内 127.0.0.1 是容器自己！按 容器/热点 -> PC fport -> Wi-Fi 顺序并发探测
-with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
-    alive = [h for h in ex.map(_ping, ['172.17.11.1', '127.0.0.1', '172.17.1.1']) if h]
+# 关键：容器内 127.0.0.1 是容器自己！按 容器/热点 -> 容器网卡 -> PC fport -> Wi-Fi 顺序并发探测
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    alive = [h for h in ex.map(_ping, ['172.17.11.1', '172.17.0.1', '127.0.0.1', '172.17.1.1']) if h]
 if not alive:
-    raise RuntimeError('星枢网关不可达：请确认已开启 HTTP 网关/后台托管；容器用 172.17.11.1，PC 需先 hdc fport tcp:18790 tcp:18790')
+    raise RuntimeError('星枢网关不可达（可能被系统冻结）：请点开一下星枢唤醒并确认已开启「后台托管」；禁止 fallback 到容器 apps/screen 或查 /proc/net/route')
 BASE = f'http://{alive[0]}:{PORT}'
 
 def call(path, body=None, timeout=30):
@@ -214,7 +214,7 @@ finally:
 ```
 
 - **禁止路径（出现即算浪费，直接跳过）**：`/v1/vs/*`、`/v1/screen/virtual/status`、`/v1/screen/virtual/create`、`/v1/screen/virtual/list`、`/v1/status`、`/v1/app/list`。虚拟屏只有唯一入口 `POST /v1/screen/virtual` + `body.action`。
-- **BASE 不许写死 127.0.0.1**：容器内它是容器自身。模板已按 `172.17.11.1`（容器/热点）→ `127.0.0.1`（PC fport）→ `172.17.1.1`（Wi-Fi）0.8s 并发探测；`/v1/ping` 免令牌、**不计入业务调用数**。
+- **BASE 不许写死 127.0.0.1**：容器内它是容器自身。模板已按 `172.17.11.1`（容器/热点）→ `172.17.0.1`（容器网卡）→ `127.0.0.1`（PC fport）→ `172.17.1.1`（Wi-Fi）0.8s 并发探测；`/v1/ping` 免令牌、**不计入业务调用数**。
 - **MAIN 路由安全（fail-closed）**：MAIN 不建屏不销毁，但必须先 `action:"status"` 一次；`status` 本身失败也要停止，不得当作"无虚拟屏"继续——只要存在活动虚拟屏，省略 `displayId` 的写操作就会被路由到虚拟屏而非主屏，此时停止并汇报，不得继续盲点。
 - **搜索框 ID 固定 `i qui_search_bar_tip_view`**（`w 搜索` 在群聊里会误命中"搜索"消息文本，返回 500）；搜群词只用 `原生鸿蒙开发`，且输入前先 `clear`，避免残留旧搜索词叠加。
 - **发送按钮必须动态查**：匹配 `|发送|`，且与输入框垂直距离 ≤250px；**不要点 `#SendButton`**（主屏实测它位于键盘区，会点到换行而非发送）。入框后先 `clear` 再 `x test`，避免草稿残留。**撤回只认 `#popover_item_text`**（否则误命中历史「你撤回了一条消息」）。
@@ -256,7 +256,7 @@ def ping(host, timeout=0.8):
         return None
 
 # 并发短超时探测（0.8s），不是逐个串行死等 15s
-hosts = ['172.17.11.1', '172.17.1.1', '172.17.0.1', '127.0.0.1']
+hosts = ['172.17.11.1', '172.17.0.1', '127.0.0.1', '172.17.1.1']
 with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts)) as ex:
     alive = [h for h, r in zip(hosts, ex.map(ping, hosts)) if r and r.get('ok')]
 BASE = 'http://' + (alive[0] if alive else '172.17.11.1') + ':' + str(PORT)
@@ -283,8 +283,7 @@ r = call('/v1/screen/virtual', {'action': 'open', 'bundle': 'com.huawei.hmos.cal
 # 回执 lines 已带 #id，运算符按钮 text 为空，必须用 i keyCode_*（或编号表 t N），不能用 w +
 acts = ('i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_3;'
         ' i keyCode_12; i keyCode_4; i keyCode_5; i keyCode_6; i keyCode_18')
-print(call('/v1/ui/act', {'acts': acts}))
-print(call('/v1/ui/dump', {'mode': 'numbered'}))   # 显示 579
+print(call('/v1/ui/act', {'acts': acts}))   # 默认已返回最新 numbered lines（含 579），无需再调 ui/dump
 print(call('/v1/screen/virtual', {'action': 'destroy'}))
 print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenId:-1
 ```
@@ -304,9 +303,9 @@ print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenI
 
 | 场景 | 首选地址 | 说明 |
 |---|---|---|
-| 个人热点（卓易通容器 / 电脑） | `http://172.17.11.1:18790` | 实测最稳 |
+| 个人热点 / 容器桥（`anco-wlan1`） | `http://172.17.11.1:18790` | 实测最稳 |
+| 容器虚拟网卡（`ancormnet0`） | `http://172.17.0.1:18790` | 容器备选（非蜂窝） |
 | Wi-Fi 局域网 | `http://172.17.1.1:18790` | 备选 |
-| 蜂窝数据 | `172.17.0.1` | 多半不通 |
 | 手机本机直连 | `http://127.0.0.1:18790` | 容器内 `127.0.0.1` 指向容器自己，不是手机 |
 
 - **只有 `/v1/ping` 免令牌**；`/v1/capabilities` 等其余接口均需 `X-StarPivot-Token`。
