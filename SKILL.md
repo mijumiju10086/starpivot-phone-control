@@ -25,7 +25,7 @@ whenToUse: 凡用户用日常话要求操作手机或查手机信息——如「
 2. **令牌防死循环铁律**：优先读 `~/.cache/starpivot/token.txt`（或本次对话用户提供的 32 位纯 hex 令牌）。若返回 **`401`**：**严禁 `find /`、严禁翻 `.dsh/storages` / `.mnemon` / 环境变量猜令牌！**（容器内永远读不到鸿蒙 `/data/app/.../api-config.json`！）直接 1 句话停下请用户在星枢点「复制令牌」发给你；一旦验证新令牌返回 `200`，**立刻覆盖写回 `~/.cache/starpivot/token.txt`**，避免下个对话重复踩坑。
 3. **唯一虚拟屏入口**：**所有虚拟屏操作只走 `POST /v1/screen/virtual` + `body.action`**（`open` / `create` / `status` / `list` / `destroy`）。**严禁探测 `/v1/vs/*` 或 `/v1/screen/virtual/*`**（实测全 404）。
 4. **模式判定（默认主屏！）**：用户提到「虚拟屏 / 建屏 / 小屏 / 隔离 / 在后台偷偷 / 别打扰我刷手机」→ **VS 模式**（第 1 步直达 `POST /v1/screen/virtual {"action":"open","bundle":"...","mode":"silent"}`，**同一任务全程复用同一个屏，拿到最终结果后再统一 `destroy` + `status` 复核，严禁每试一次就 `destroy` 重建！**）；**否则一律 MAIN 模式**（先 1 次 `action:"status"` 确认无活动虚拟屏且 `ok:true`，再用 `POST /v1/ui/act {"acts":"a <包名>; u 800"}` 主屏启动，**不建屏、不销毁**）。
-5. **核心 5 端点 + 别多调 `ui/dump`**：`/v1/screen/virtual`、`/v1/ui/act`（`acts`）、`/v1/ui/dump`（`mode:"numbered"`）、`/v1/ui/find`、`/v1/screen/capture`。**关键：`/v1/ui/act` 在 `acts` 或虚拟屏下默认已返回最新编号 `lines`，严禁每次 `ui/act` 后再紧跟一次多余的 `ui/dump`！** 启动 App 直接用 `acts:"a <包名>"`，不要猜 `aa start -a EntryAbility/MainAbility`（会报 10104001/404）。常用包名：`QQ=com.tencent.mqq`、`计算器=com.huawei.hmos.calculator`、`设置=com.huawei.hmos.settings`、`微信=com.tencent.wechat`、`图库=com.huawei.hmos.photos`。不要先调 `/v1/app/list`、`/v1/status` 或截图。
+5. **核心 5 端点 + 别多调 `ui/dump`**：`/v1/screen/virtual`、`/v1/ui/act`（`acts`）、`/v1/ui/dump`（**必传 `"mode":"numbered"`**，默认 `mode:"json"` 超 48KB 报 `413`！）、`/v1/ui/find`、`/v1/screen/capture`。**关键：`/v1/ui/act` 在 `acts` 或虚拟屏下默认已返回最新编号 `lines`（字段名是 `lines`，不是 `dump`/`text`！），严禁每次 `ui/act` 后再紧跟多余的 `ui/dump`！** 计算器结果直接从 `lines` 的 **`#id_global_exp`**（或 `#id_first_text`）读取。启动 App 直接用 `acts:"a <包名>"`，不要猜 `aa start -a EntryAbility/MainAbility`（会报 10104001/404）。常用包名：`QQ=com.tencent.mqq`、`计算器=com.huawei.hmos.calculator`、`设置=com.huawei.hmos.settings`、`微信=com.tencent.wechat`、`图库=com.huawei.hmos.photos`。不要先调 `/v1/app/list`、`/v1/status` 或截图。
 6. **短思考 + `acts` 速写 + 1:1 坐标 + 计算器键表**：每次思考 ≤ 2 行短句，不写英文长段推理。常用 `acts`：`a <包名>`（启动）、`t N`（点编号）、`tap x y` / `longtap x y`、`i <id>`（按 id 点）、`x <文本>`（输入）、`clear`（清空）、`u 300`（等待 ms）、`k back`（返回）、`s x1 y1 x2 y2`（滑动），分号串联一次性发出！坐标 1:1 原生像素，严禁缩放或验证分辨率。**计算器 `keyCode` 全表（必先 `i keyCode_16` 清零，结果明显不对先清零重算！）**：`0–9=keyCode_0..9`、`%=10`、`.=11`、`+=12`、`÷=13`、`×=14`、`-=15`、`C/AC=16`、`⌫=17`、`==18`。
 
 ### 0.1 QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
@@ -283,7 +283,8 @@ r = call('/v1/screen/virtual', {'action': 'open', 'bundle': 'com.huawei.hmos.cal
 # 回执 lines 已带 #id，运算符按钮 text 为空，必须用 i keyCode_*（或编号表 t N），不能用 w +
 acts = ('i keyCode_16; i keyCode_1; i keyCode_2; i keyCode_3;'
         ' i keyCode_12; i keyCode_4; i keyCode_5; i keyCode_6; i keyCode_18')
-print(call('/v1/ui/act', {'acts': acts}))   # 默认已返回最新 numbered lines（含 579），无需再调 ui/dump
+r = call('/v1/ui/act', {'acts': acts})   # 返回字段为 lines（含 #id_global_exp / #id_first_text 显示 579），无需再调 ui/dump
+print([l for l in (r.get('lines') or []) if 'global_exp' in l or 'first_text' in l])
 print(call('/v1/screen/virtual', {'action': 'destroy'}))
 print(call('/v1/screen/virtual', {'action': 'status'}))  # active:false, screenId:-1
 ```
