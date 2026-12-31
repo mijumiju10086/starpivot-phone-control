@@ -17,21 +17,33 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 > 技能仓库：`https://github.com/mijumiju10086/starpivot-phone-control`（`SKILL.md` + `references/`）。
 > 上游星枢源码：`https://github.com/XiotenStellar67/StarPivot`。
 
-## 0. 零上下文 AI 必读：防过度思考与提速铁律
+## 0. 零上下文 AI 必读：极速速查卡与提速铁律
 
-### 0.0 最高优先级：QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
+### 0.0 通用 10 秒速查卡（**先看这 6 条，不要盲探！**）
+
+1. **地址并发探测（0.8s）**：容器/热点 `172.17.11.1:18790` → PC fport `127.0.0.1:18790` → Wi-Fi `172.17.1.1:18790`（`POST /v1/ping` 免令牌）。**容器内 `127.0.0.1` 是容器自己，不是手机！**
+2. **令牌防死循环铁律**：优先读 `~/.cache/starpivot/token.txt`（或本次对话用户提供的 32 位纯 hex 令牌）。若返回 **`401`**：**严禁 `find /`、严禁翻 `.dsh/storages` / `.mnemon` / 环境变量猜令牌！**（容器内永远读不到鸿蒙 `/data/app/.../api-config.json`！）直接 1 句话停下请用户在星枢点「复制令牌」发给你；一旦验证新令牌返回 `200`，**立刻覆盖写回 `~/.cache/starpivot/token.txt`**，避免下个对话重复踩坑。
+3. **唯一虚拟屏入口**：**所有虚拟屏操作只走 `POST /v1/screen/virtual` + `body.action`**（`open` / `create` / `status` / `list` / `destroy`）。**严禁探测 `/v1/vs/*` 或 `/v1/screen/virtual/*`**（实测全 404）。
+4. **模式判定（默认主屏！）**：用户明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ **VS 模式**（第 1 步直达 `action:"open"`，结束必须 `action:"destroy"` + `status` 复核）；**否则一律 MAIN 模式**（先 1 次 `action:"status"` 确认无活动虚拟屏且 `ok:true`，再直接主屏操作，**不建屏、不销毁**）。
+5. **核心 5 端点**：`/v1/screen/virtual`、`/v1/ui/act`（`acts`）、`/v1/ui/dump`（`mode:"numbered"`）、`/v1/ui/find`、`/v1/screen/capture`；**不要先调 `/v1/app/list`、`/v1/status` 或截图**。常用包名：`QQ=com.tencent.mqq`、`计算器=com.huawei.hmos.calculator`、`设置=com.huawei.hmos.settings`、`微信=com.tencent.wechat`。
+6. **短思考、零独白**：每次思考 ≤ 2 行短句，不写英文长段推理；坐标 **1:1 原生像素**（默认已匹配物理屏宽高与 `density`），严禁缩放或验证分辨率。
+
+### 0.1 QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
 
 **模式判定（必须先做）**：用户消息明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ `VS=True`；否则 `VS=False`（默认），直接操作主屏，**不建屏、不销毁**（仅允许一次 `action:"status"` 做路由安全检查，`status` 失败同样停止）。
 
 **第 1 个工具调用就发下面这段脚本，不要先探测、不要先查 app/list、不要先截图、不要先读文档摘要：**
 
 ```python
-import json, re, urllib.request, urllib.error, concurrent.futures
+import os, json, re, urllib.request, urllib.error, concurrent.futures
 
 # ===== 仅当用户明确要求"虚拟屏/建屏隔离"时置 True；默认 False = 直接主屏 =====
 VS = False
 
-TOKEN = '<从设备 api-config.json 读 32 位纯十六进制>'
+TOK_FILE = os.path.expanduser('~/.cache/starpivot/token.txt')
+TOKEN = open(TOK_FILE).read().strip() if os.path.exists(TOK_FILE) else ''
+if len(TOKEN) != 32:
+    raise RuntimeError('缺少有效 32 位令牌：请在星枢点「复制令牌」发给我（不要 find / 搜容器）')
 PORT  = 18790
 OP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -211,7 +223,7 @@ finally:
 - **销毁所有权**：仅当本次 `open` 成功、且 `status.screenId` 仍等于本次 `screenId` 时才 `destroy`；`open` 复用（`reused:true`）的屏默认也会随任务销毁，如需保留请在任务里另行声明。
 - **标准耗时目标**：常规路径 ≤ 30s、业务调用 ≤ 10 次、404 = 0（候选回退/重试/重读属异常路径，最坏约 15 次）；VS 模式自动 `destroy` 且主屏 `lastInputTime` 不变；MAIN 模式不创建/销毁虚拟屏。PC 端 VS 路径基准实测 **21.1–23.2s / 7 次 HTTP 调用 / 0 个 404 / 0 主屏触摸事件**（旧 7 步版，无回退）。
 
-### 0.1 通用铁律
+### 0.2 通用铁律
 
 1. **短思考、零独白**：每次思考/进度严格控制在 **≤ 2 行短句**；**不要预写长篇计划、不要写英文长段推理、不要复述规则**，直接发工具调用。
 2. **默认主屏，仅明确要求才 `open`**：用户没说虚拟屏就直接主屏操作（不建屏）；明确要求虚拟屏才第 1 轮直达 `open` + 复用脚本：常用包名：`QQ=com.tencent.mqq`、`设置=com.huawei.hmos.settings`、`计算器=com.huawei.hmos.calculator`、`微信=com.tencent.wechat`、`浏览器=com.huawei.hmos.browser`。**不要先查 `app/list`、不要先截图、不要每轮重写 `python3 -c "import sys,json,urllib..."`**，首次建一个复用脚本（如 `/tmp/sp.py`）连发多步。
