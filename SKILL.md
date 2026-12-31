@@ -24,9 +24,9 @@ whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入�
 1. **地址并发探测（0.8s）**：容器/热点 `172.17.11.1:18790` → PC fport `127.0.0.1:18790` → Wi-Fi `172.17.1.1:18790`（`POST /v1/ping` 免令牌）。**容器内 `127.0.0.1` 是容器自己，不是手机！**
 2. **令牌防死循环铁律**：优先读 `~/.cache/starpivot/token.txt`（或本次对话用户提供的 32 位纯 hex 令牌）。若返回 **`401`**：**严禁 `find /`、严禁翻 `.dsh/storages` / `.mnemon` / 环境变量猜令牌！**（容器内永远读不到鸿蒙 `/data/app/.../api-config.json`！）直接 1 句话停下请用户在星枢点「复制令牌」发给你；一旦验证新令牌返回 `200`，**立刻覆盖写回 `~/.cache/starpivot/token.txt`**，避免下个对话重复踩坑。
 3. **唯一虚拟屏入口**：**所有虚拟屏操作只走 `POST /v1/screen/virtual` + `body.action`**（`open` / `create` / `status` / `list` / `destroy`）。**严禁探测 `/v1/vs/*` 或 `/v1/screen/virtual/*`**（实测全 404）。
-4. **模式判定（默认主屏！）**：用户明确提到「虚拟屏 / 建屏 / 隔离运行 / 不打扰主屏」→ **VS 模式**（第 1 步直达 `action:"open"`，结束必须 `action:"destroy"` + `status` 复核）；**否则一律 MAIN 模式**（先 1 次 `action:"status"` 确认无活动虚拟屏且 `ok:true`，再直接主屏操作，**不建屏、不销毁**）。
-5. **核心 5 端点**：`/v1/screen/virtual`、`/v1/ui/act`（`acts`）、`/v1/ui/dump`（`mode:"numbered"`）、`/v1/ui/find`、`/v1/screen/capture`；**不要先调 `/v1/app/list`、`/v1/status` 或截图**。常用包名：`QQ=com.tencent.mqq`、`计算器=com.huawei.hmos.calculator`、`设置=com.huawei.hmos.settings`、`微信=com.tencent.wechat`。
-6. **短思考、零独白**：每次思考 ≤ 2 行短句，不写英文长段推理；坐标 **1:1 原生像素**（默认已匹配物理屏宽高与 `density`），严禁缩放或验证分辨率。
+4. **模式判定（默认主屏！）**：用户提到「虚拟屏 / 建屏 / 小屏 / 隔离 / 在后台偷偷 / 别打扰我刷手机」→ **VS 模式**（第 1 步直达 `POST /v1/screen/virtual {"action":"open","bundle":"...","mode":"silent"}`，结束必 `action:"destroy"` + `status` 复核）；**否则一律 MAIN 模式**（先 1 次 `action:"status"` 确认无活动虚拟屏且 `ok:true`，再用 `POST /v1/ui/act {"acts":"a <包名>; u 800"}` 主屏启动，**不建屏、不销毁**）。
+5. **核心 5 端点 + 别多调 `ui/dump`**：`/v1/screen/virtual`、`/v1/ui/act`（`acts`）、`/v1/ui/dump`（`mode:"numbered"`）、`/v1/ui/find`、`/v1/screen/capture`。**关键：`/v1/ui/act` 在 `acts` 或虚拟屏下默认已返回最新编号 `lines`，严禁每次 `ui/act` 后再紧跟一次多余的 `ui/dump`！** 启动 App 直接用 `acts:"a <包名>"`，不要猜 `aa start -a EntryAbility/MainAbility`（会报 10104001/404）。常用包名：`QQ=com.tencent.mqq`、`计算器=com.huawei.hmos.calculator`、`设置=com.huawei.hmos.settings`、`微信=com.tencent.wechat`、`图库=com.huawei.hmos.photos`。不要先调 `/v1/app/list`、`/v1/status` 或截图。
+6. **短思考 + `acts` 速写 + 1:1 坐标**：每次思考 ≤ 2 行短句，不写英文长段推理。常用 `acts`：`a <包名>`（启动）、`t N`（点编号）、`tap x y` / `longtap x y`、`i <id>`（按 id 点）、`x <文本>`（输入）、`clear`（清空）、`u 300`（等待 ms）、`k back`（返回）、`s x1 y1 x2 y2`（滑动），分号串联一次性发出！坐标 1:1 原生像素，严禁缩放或验证分辨率。
 
 ### 0.1 QQ 发消息+撤回标准模板（**默认主屏；仅用户明确要求时才建虚拟屏**）
 
