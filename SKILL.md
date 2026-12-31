@@ -1,13 +1,13 @@
 ---
 name: starpivot-phone-control
-description: 通过 StarPivot（星枢）本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 手机——截屏、点击、滑动、输入、UI dump、进程/应用/文件/网络管理，以及虚拟屏（画中画小窗/静默）隔离操作。含 30 秒上手代码、并发地址探测、完整 acts 语法、计算器真机示例、错误码速查与提速方法论。当需要操作鸿蒙手机、读取屏幕内容、自动化 App 操作，或排查星枢网关连不上时使用。
+description: 通过 StarPivot（星枢）本机 HTTP 网关，用 uid=2000 的 hdc shell 能力操控 HarmonyOS 真机（计算器、QQ、微信、设置、图库、查电量/WiFi/亮屏时间、截图、点击、滑动、输入、UI dump、后台小屏/虚拟屏隔离运行）。**在 DSH-Go / 安卓容器里，凡用户要求「用手机/打开计算器/QQ/微信/设置/查手机状态/发消息撤回/后台偷偷运行/别打扰我」，必须优先走本技能——容器自带的 apps/screen/android_shell 看不到鸿蒙原生 App！** 含 10 秒速查卡、并发地址探测、acts 语法、错误码与防死循环铁律。
 license: MIT
 metadata:
   version: 1.2.7.38-hdctool
   package: com.starpivot.hdctool.xs
   upstream: https://github.com/XiotenStellar67/StarPivot
   platform: HarmonyOS NEXT / API 12+
-whenToUse: 用户要在鸿蒙/HarmonyOS 上做截屏、点击、滑动、输入、shell、文件/进程/应用管理、虚拟屏隔离运行 App，或排查「星枢网关连不上」「越跑越慢后全超时」「手机端 AI 操控比电脑端慢很多」。
+whenToUse: 凡用户用日常话要求操作手机或查手机信息——如「用手机计算器算一下」「打开QQ/微信/设置/图库」「看看电量/WiFi/系统版本/亮屏时间」「别打扰我刷手机在后台偷偷做」「建个小屏/虚拟屏」「截图看屏幕上啥」「发消息再撤回」，或安卓容器自带工具报「找不到计算器/无障碍未开启/读不到屏幕」，或排查星枢网关连不上、慢、超时时，都必须优先触发本技能。
 ---
 
 # 星枢（StarPivot）手机控制技能
